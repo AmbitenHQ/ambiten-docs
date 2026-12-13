@@ -1,777 +1,404 @@
 ---
 title: Defining Models
-description: Define typed, schema-bound AmbitenModel instances that remain structurally stable while runtime context and infrastructure are resolved dynamically during execution.
+description: Define typed, schema-bound AmbitenModel instances with reusable collection configuration, provider bindings, and explicit relationship declarations while preserving runtime isolation.
 ---
 
 # Defining Models
 
-This page explains how models are declared, configured, typed, and organized in Ambiten applications.
+This guide explains how to **declare, type, configure, and organize** models in an Ambiten application. It focuses on *definition time*: the stable schema, collection, provider relationship, and other model configuration that can be reused across requests.
 
-If you are looking for the architectural role of models during execution, see [AmbitenModel](/models/ambiten-model).
+For the operation pipeline, effective `ModelContext`, transaction participation, and runtime infrastructure resolution, see [AmbitenModel](/models/ambiten-model). For schema-specific validation and relationship declarations, see the AmbitenSchema documentation.
 
-In Ambiten, a model defines a stable execution surface around a collection.
+> **Define structure once. Resolve execution dynamically.**
 
-It combines:
+A model definition is reusable. It should not be reconstructed merely because the request, tenant, database, transaction session, or host framework changes.
 
-```text
-collection configuration
-schema behavior
-provider relationship
-typing
-middleware
-model defaults
-```
+## When to Define a Model
 
-into a reusable definition that can participate in context-aware execution.
+`AmbitenModel` is Ambiten's higher-level, **schema-bound** operation surface. It is useful when an application needs reusable document contracts, middleware, collection configuration, and consistent model behavior.
 
-The important distinction is:
-
-> **A model is defined statically. Its execution context is resolved dynamically.**
-
-A model does not need to be recreated every time the tenant, request, transaction session, database, or execution environment changes.
-
-## Models Are an Optional Higher-Level Surface
-
-Ambiten does not require every application to begin with the full model architecture.
-
-For direct MongoDB-oriented execution, teaching examples, scripts, small applications, or gradual adoption, `AmbitenClient` provides context-aware static and instance APIs that can be used directly.
-
-Conceptually:
+A model is **not required** for every use case. `AmbitenClient` also provides direct, context-aware database access and remains appropriate for scripts, learning examples, small applications, and workflows that do not need schema-bound models.
 
 ```text
-Simple / Direct Usage
+Direct database access             Schema-bound model access
 
-AmbitenContext
-      ↓
-AmbitenClient
-      ↓
-MongoDB
+AmbitenContext                    AmbitenContext
+      ↓                                 ↓
+AmbitenClient                     AmbitenModel
+      ↓                                 ↓
+   MongoDB                       Schema / Middleware
+                                        ↓
+                                Infrastructure Resolution
+                                        ↓
+                                AmbitenClient / MongoDB
 ```
 
-As an application needs more structure, `AmbitenModel` adds:
-
-```text
-schema binding
-middleware
-validation
-collection definition
-effective context resolution
-reusable operation behavior
-```
-
-Conceptually:
-
-```text
-Structured Model Usage
-
-AmbitenContext
-      ↓
-AmbitenModel
-      ↓
-Infrastructure Resolution
-      ↓
-AmbitenClient / MongoDB
-```
-
-Neither approach is intended to be treated as an invalid use of Ambiten.
-
-The model layer exists when a reusable schema-bound execution surface is useful.
+Choose a model when its reusable definition adds value; do not adopt it simply to make a direct database operation look more complex.
 
 ## Minimal Model Definition
 
-A model is commonly defined with three structural elements:
+A common model definition brings together three elements:
 
-```text
-collection name
-schema
-provider
-```
-
-For example:
+- `collectionName`: the logical default MongoDB collection;
+- `schema`: the associated `AmbitenSchema`;
+- `provider`: the persistence provider used by the model.
 
 ```ts
-import { AmbitenModel} from "@ambiten/core";
- import {nuserSchemam} from "./user.schema";
+import { AmbitenModel } from "@ambiten/core";
+import { userSchema } from "./user.schema";
 import { db } from "../infrastructure/database";
 
-export const UserModel =
-  new AmbitenModel({
-    collectionName: "users",
-    schema: userSchema,
-    provider: db
-  });
+export const UserModel = new AmbitenModel({
+  collectionName: "users",
+  schema: userSchema,
+  provider: db,
+});
 ```
 
-This defines the model's structural relationship with the collection, schema, and persistence provider.
+Here, `db` represents an **existing, configured provider** exported by the application's infrastructure module. The example does not prescribe how that provider is initialized.
 
-It does **not** permanently bind the model to one request, tenant, transaction session, or execution context.
+This definition associates a model with a collection, schema, and provider. It does **not** permanently bind the model to one request, tenant database, or transaction session. Those values are resolved when supported model operations execute.
 
-Those concerns are resolved when operations execute.
+## Type the Schema and Model Consistently
 
-## Structural Definition vs Runtime Execution
+Use Ambiten's `Document` type for document interfaces intended for `AmbitenSchema<T>` and `AmbitenModel<T>`. The schema and model should share the **same generic document type**.
 
-A useful way to understand model definition is to separate two lifetimes.
+```ts
+// user.schema.ts
+import { AmbitenSchema } from "@ambiten/core";
+import type { Document } from "@ambiten/core";
 
-### Definition Time
+export interface UserDocument extends Document {
+  name: string;
+  email: string;
+}
 
-At definition or initialization time, the model establishes structural behavior such as:
-
-```text
-schema association
-collection configuration
-provider relationship
-middleware
-model defaults
-typing
+export const userSchema = new AmbitenSchema<UserDocument>({
+  name: { type: "string", required: true },
+  email: { type: "string", required: true },
+});
 ```
 
-### Execution Time
+```ts
+// user.model.ts
+import { AmbitenModel } from "@ambiten/core";
+import { userSchema } from "./user.schema";
+import type { UserDocument } from "./user.schema";
+import { db } from "../infrastructure/database";
 
-When an operation runs, the runtime may resolve:
-
-```text
-tenant identity
-requestId
-database
-collection override
-transaction session
-runtime metadata
-tenant infrastructure
+export const UserModel = new AmbitenModel<UserDocument>({
+  
+  collectionName: "users",
+  schema: userSchema,
+  provider: db,
+});
 ```
 
-Conceptually:
+Ordinary model operations now use the model's declared document contract:
+
+```ts
+await UserModel.create({
+  name: "Ada Lovelace",
+  email: "ada@example.com",
+});
+
+await UserModel.find({});
+```
+
+TypeScript improves editor inference and compile-time checking. It does not replace schema validation or runtime authorization.
+
+> [!NOTE]
+> Import `Document` from `@ambiten/core` when the Ambiten generic APIs expect that contract. Do not substitute an unrelated MongoDB `Document` type. If you maintain a separate domain interface, define a document interface that extends both the domain shape and Ambiten's `Document`.
+
+## Definition Time vs Execution Time
+
+A model has a stable definition, but each operation has its own effective runtime context.
+
+| Defined once | Resolved when an operation executes |
+| --- | --- |
+| Document type and schema association | Effective `ModelContext` |
+| Logical collection name | Eligible collection and database bindings |
+| Provider relationship | Client and tenant infrastructure |
+| Middleware and lifecycle configuration | Active transaction session |
+| Model defaults | Request metadata and supported overrides |
+| Relationship declarations | Relationship target, scope checks, and authorization |
 
 ```text
 MODEL DEFINITION
-───────────────
-collection
-schema
-provider
-middleware
-defaults
-typing
-
-
-MODEL EXECUTION
-───────────────
-effective context
-tenant
-database
-collection
-session
-runtime infrastructure
+  ├── schema and document type
+  ├── logical collection
+  ├── provider
+  ├── middleware / defaults
+  └── relationship metadata
+             │
+             ▼
+MODEL OPERATION
+  ├── resolve effective ModelContext
+  ├── apply schema and middleware behavior
+  ├── enforce applicable access boundaries
+  ├── resolve provider / tenant infrastructure
+  └── execute supported persistence operation
 ```
 
-This separation allows one model definition to serve many independent executions.
+The model object can be shared, while request-specific execution state remains separate.
 
 ## Collection Boundaries
 
-`collectionName` defines the model's default persistence collection.
+`collectionName` is the model's **default logical collection**:
 
 ```ts
 collectionName: "users"
 ```
 
-The model remains structurally associated with that collection boundary while the database or other supported execution-specific values may vary according to runtime context.
-
-For example:
+For a tenant-aware application, the same definition may be used against separate authorized tenant databases:
 
 ```text
-Request A
-tenantId = tenantA
-      ↓
-UserModel
-      ↓
-db_tenantA
-      ↓
-users
-
-
-Request B
-tenantId = tenantB
-      ↓
-UserModel
-      ↓
-db_tenantB
-      ↓
-users
+Request A                         Request B
+  tenant-a                          tenant-b
+     ↓                                 ↓
+  UserModel                        UserModel
+     ↓                                 ↓
+  db_tenantA                        db_tenantB
+     ↓                                 ↓
+   users                             users
 ```
 
-The model definition stays the same.
+The model definition does not change. The operation's resolved infrastructure does.
 
-The infrastructure surrounding the operation changes.
+Where a public operation contract supports database or collection overrides, those overrides remain subject to runtime authorization and namespace isolation. A collection override is not permission to access an arbitrary tenant or protected namespace.
 
-Where supported collection overrides are present in the effective operation context, those can participate according to Ambiten's context-resolution rules.
+As a general design practice, give a model **one clear logical collection boundary**. This makes its schema behavior, middleware, and operation expectations easier to reason about.
 
-## Schema Definition
+## Schema Responsibilities
 
-The schema defines the document contract associated with the model.
+`AmbitenSchema` defines persistence-oriented document behavior. Depending on the configured schema features, this can include:
 
-`AmbitenSchema` provides a schema-aware surface for behavior such as:
+- fields and validation rules;
+- normalization and defaults;
+- lifecycle configuration and middleware;
+- indexes and other schema-level persistence options;
+- relationship declarations and their intended scope.
+
+`AmbitenModel` coordinates operations using that schema. The model does not move request authentication, tenant discovery, or infrastructure ownership into the schema definition.
+
+**Keep the distinction explicit:**
 
 ```text
-document structure
-validation
-middleware
-normalization
-lifecycle behavior
-type relationships
+AmbitenSchema   → defines document structure and relationships
+AmbitenModel    → coordinates persistence and explicit resolution
+ModelContext    → describes the effective operation state
+Runtime rules   → enforce tenant and namespace access boundaries
 ```
 
-For example:
+A schema declaration does not automatically select another tenant's database, authorize access, or populate related documents.
 
-```ts
-import { AmbitenSchema } from "@ambiten/core";
+## Defining Relationships
 
-export const userSchema =
-  new AmbitenSchema({
-    name: {
-      type: "string",
-      required: true
-    },
+Relationship metadata belongs to the **schema definition**; relationship resolution happens only when a supported model operation explicitly requests it.
 
-    email: {
-      type: "string",
-      required: true
-    }
-  });
-```
+Ambiten's relationship architecture distinguishes these concepts:
 
-Schemas should remain focused on persistence-oriented behavior.
+| Concept | Meaning |
+| --- | --- |
+| `ObjectId` | A document identifier; it does not itself identify an external tenant. |
+| `TenantReference<T>` | A tenant-qualified reference that identifies a target document and its tenant. |
+| `Relationship<T>` | Metadata describing a related field, referenced model, and intended relationship scope. |
+| `createTenantRef()` / `isTenantRef()` | Helpers for constructing and recognizing tenant-qualified references. |
 
-Good schema concerns include:
+A relationship declaration can describe an intended **`same-tenant`** or **`cross-tenant`** scope. That scope expresses the relationship's meaning; it is not an access grant.
 
 ```text
-validation
-normalization
-data integrity
-middleware
-persistence lifecycle
+SCHEMA DEFINITION
+  ├── field or reference value
+  ├── referenced model
+  └── declared relationship scope
+
+OPERATION EXECUTION
+  ├── explicit relationship-resolution request
+  ├── effective context and target resolution
+  ├── applicable scope and authorization checks
+  └── permitted related-data read
 ```
 
-Application orchestration such as HTTP responses, framework routing, or controller workflows belongs elsewhere.
+The precise field configuration and generic signatures belong in the AmbitenSchema documentation and API reference. This guide intentionally does not introduce an unverified relationship-declaration syntax.
 
-## Schema and Model Stability
+### Ordinary and Tenant-Qualified References
 
-A schema should not be recreated merely because:
+Use an ordinary document reference when the relation can be interpreted within its permitted local tenant namespace. A `TenantReference<T>` explicitly describes a tenant-qualified target; it does **not** make that tenant available without authorization.
+
+Do not rely on the identifier type alone to decide whether a related document can be read. The declared relationship scope, effective runtime context, and enforced access rules all matter.
+
+### Relationship Declaration Is Not Population
+
+Declaring `Relationship<T>` does not make ordinary reads automatically join related collections, populate references, or cascade updates and deletes.
+
+Related data is resolved using the supported, **explicit** `populateOne()` and `populateMany()` operations. These names describe resolution entry points; the exact argument signatures should be taken from the versioned API reference, not inferred from the declaration.
+
+For their operation flow, see [Explicit Relationship Resolution](/models/ambiten-model#explicit-relationship-resolution).
+
+## Relationship Boundaries and Tenant Isolation
+
+A cross-tenant relationship declaration communicates intent, **not authorization**. Where cross-tenant resolution is supported, it must be explicitly authorized under the runtime's enforcement contract before the target tenant's data can be accessed.
+
+A permitted relationship read must also preserve the caller's execution context rather than permanently switching the current tenant:
 
 ```text
-the request tenant changed
-a transaction started
-the application moved from Express to Fastify
-a worker executes the same operation
-a Lambda invocation begins
+Caller: tenant-a
+       ↓
+Explicit relationship resolution
+       ↓
+Scope and authorization checks
+       ↓
+Permitted read from target tenant
+       ↓
+Return to caller context: tenant-a
 ```
 
-Those are execution concerns.
+Unsupported access must fail rather than silently changing persistence targets. Ordinary model definition is therefore not a way to bypass namespace protection.
 
-The model and schema remain structural definitions.
-
-```text
-Stable Model + Schema
-        │
-        ├── Execution A
-        ├── Execution B
-        ├── Execution C
-        └── Execution D
-```
-
-This is a central Ambiten design principle.
-
-> **Static structure. Dynamic execution.**
+These are **execution guarantees**, not additional model constructor options. See [Execution Guarantees](/architecture/execution-guarantees) for the wider isolation contract.
 
 ## Provider Configuration
 
-The provider participates in resolving the persistence resources required by model execution.
+The `provider` option associates the model with a persistence provider:
 
 ```ts
 provider: db
 ```
 
-A provider can participate in resolving resources such as:
-
-```text
-database
-collection
-client
-transaction session
-runtime overrides
-```
-
-The provider consumes execution information.
-
-It should not be confused with request tenant identification.
-
-The architectural distinction is:
-
-```text
-TenantResolver
-→ identifies the tenant
-
-AmbitenContext
-→ carries execution state
-
-AmbitenModel
-→ resolves effective operation context
-
-Provider
-→ resolves persistence bindings
-```
-
-For tenant-aware execution, provider resolution may also cooperate with `MultiTenantManager`.
-
-## Static Provider Pattern
-
-A simple application may use a stable provider:
-
-```ts
-export const UserModel = new AmbitenModel({
-    collectionName: "users",
-    schema: userSchema,
-    provider: db
-  });
-```
-
-This is useful when infrastructure is straightforward and a single provider can serve the model consistently.
-
-There is nothing inherently temporary or incorrect about this pattern.
-
-Ambiten does not require an application to become multi-tenant or infrastructure-heavy before the model API becomes useful.
-
-## Runtime-Aware Provider Resolution
-
-More advanced applications may use providers that participate in execution-time resolution.
-
-The important architectural idea is not a particular provider syntax.
-
-It is that the model does not need to be recreated merely because the runtime state changes.
-
-Conceptually:
+A stable provider can be used for a simple application, while an implementation that supports runtime resolution can derive permitted database, collection, client, or session bindings from the effective operation context.
 
 ```text
 UserModel
-   ↓
-active effective context
-   ↓
-provider
-   ↓
-database / client / session
+    ↓
+Effective ModelContext
+    ↓
+Provider / Infrastructure Resolution
+    ↓
+AmbitenClient / MongoDB
 ```
 
-This makes it possible for the same model definition to participate in:
+The provider consumes the context. It does not identify the incoming request's tenant or independently grant cross-tenant access. Where tenant infrastructure is involved, provider resolution may cooperate with `MultiTenantManager`.
+
+For the provider's responsibilities and public contract, see [Provider Contract](/models/provider-contract).
+
+## Tenant-Aware Model Definitions
+
+A tenant-aware model is usually **not** a separate class of model. The request boundary establishes tenant identity; the model consumes it during operation execution.
 
 ```text
-request-scoped execution
-tenant-aware execution
-transactions
-workers
-serverless functions
-custom runtime environments
-```
-
-without coupling the model itself to those environments.
-
-## Tenant-Aware Models
-
-A model does not discover tenant identity from the incoming framework request.
-
-Instead:
-
-```text
-Request
-   ↓
-TenantResolver
-   ↓
-tenantId
-   ↓
+Request / Job
+      ↓
+TenantResolver or explicit authorized boundary
+      ↓
 AmbitenContext
-   ↓
-AmbitenModel
+      ↓
+UserModel operation
+      ↓
+Effective ModelContext
+      ↓
+Provider / MultiTenantManager
+      ↓
+Authorized tenant infrastructure
 ```
 
-When the model operation needs persistence, the effective tenant identity can participate in infrastructure resolution.
+The same `UserModel.find({})` call can be used with tenants registered at startup or discovered through a configured `TenantConfigResolver`. Where lazy activation is enabled, a permitted operation can cause a registered tenant's client to connect when needed.
+
+Neither dynamic tenant discovery nor lazy activation requires changing the shared model definition. They do not mean arbitrary unknown tenants are automatically accepted.
+
+See [MultiTenantManager](/multi-tenancy/multi-tenant-manager) and [Dynamic Tenants](/multi-tenancy/dynamic-tenants) for infrastructure lifecycle details.
+
+## Runtime Context and Supported Overrides
+
+`AmbitenModel` resolves an effective `ModelContext` for each operation. The general precedence is:
 
 ```text
-AmbitenModel
-      ↓
-Effective Context
-tenantId = tenant5
-      ↓
-MultiTenantManager
-      ↓
-TenantConfig
-      ↓
-Tenant Client
-      ↓
-Tenant Database
+Explicit operation context
+          ↓
+Active AmbitenContext
+          ↓
+Model defaults
+          ↓
+Effective ModelContext
 ```
 
-The model definition itself remains unchanged.
+Higher-precedence values take priority **only where the public operation API supports them**. A supplied `tenantId`, `dbName`, or `collectionName` must not be interpreted as bypassing authorization or tenant isolation.
 
-## Static and Dynamic Tenants
-
-Model code does not need separate APIs for static and dynamically discovered tenants.
-
-The same call:
+Normal application code can remain concise:
 
 ```ts
 await UserModel.find({});
 ```
 
-may execute against a tenant registered during startup:
+The model reads the applicable runtime state from the established execution boundary rather than requiring every service method to pass tenant IDs, database handles, sessions, and request IDs manually. See [Context Binding](/models/context-binding).
+
+## Middleware and Lifecycle Behavior
+
+Schema and model middleware can participate in the operation lifecycle without depending on Express, GraphQL, workers, or any other particular entry environment.
 
 ```text
-tenant5
-   ↓
-already registered
-   ↓
-getClient()
+Effective ModelContext
+         ↓
+Before middleware
+         ↓
+Model operation
+         ↓
+After middleware
 ```
 
-or one discovered dynamically:
+Middleware can contribute validation, normalization, soft-delete behavior, auditing, instrumentation, and result processing, depending on the configured operation. It should not be described as an alternative to the runtime's mandatory isolation and authorization checks.
 
-```text
-tenant5
-   ↓
-not registered
-   ↓
-TenantConfigResolver
-   ↓
-register tenant
-   ↓
-getClient()
-```
+See [Middleware](/core/middleware) for supported hooks, ordering, and operation-specific behavior.
 
-The model API remains stable because tenant discovery belongs to runtime infrastructure.
+## Transaction Participation
 
-## Lazy Tenant Infrastructure
-
-A tenant may also be registered but not connected yet.
-
-For example:
-
-```text
-registered = true
-connected = false
-lazy = true
-```
-
-The first model operation that requires persistence can cause the runtime infrastructure to obtain a usable client.
-
-```text
-UserModel.find(...)
-      ↓
-tenant-aware infrastructure resolution
-      ↓
-MultiTenantManager.getClient()
-      ↓
-connection established
-      ↓
-MongoDB
-```
-
-The application does not need a special "lazy tenant" model definition.
-
-## Type-Safe Execution
-
-Ambiten models support TypeScript generics for strongly typed operations.
+A model definition does not change when execution enters a supported transaction boundary:
 
 ```ts
-import type { Document } from "@ambiten/core";
-  
-interface User
-  extends Document {
-  name: string;
-  email: string;
-}
-```
-
-The same document type should be used consistently with the schema and model:
-
-```ts
-const userSchema =
-  new AmbitenSchema<User>({
-    name: {
-      type: "string",
-      required: true
-    },
-
-    email: {
-      type: "string",
-      required: true
-    }
-  });
-
-export const UserModel = new AmbitenModel<User>({
-    collectionName: "users",
-    schema: userSchema,
-    provider: db
-  });
-```
-
-Model operations can then benefit from stronger editor and compiler feedback:
-
-```ts
-await UserModel.create({
-  name: "John Doe",
-  email: "john@example.com"
+await AmbitenContext.withTransaction(async () => {
+  await UserModel.create(user);
+  await AuditModel.create(audit);
 });
 ```
 
-Benefits include:
+Participating operations can reuse the session carried by the effective runtime context. Commit and abort behavior belongs to the surrounding transaction boundary, not the model constructor.
 
-```text
-editor inference
-compile-time validation
-safer refactoring
-consistent schema/model typing
-clearer application contracts
-```
+This does **not** imply a distributed transaction across unrelated tenant clients or external services. For supported behavior, see [Transactions](/core/transactions).
 
-> [!NOTE]
-> Use the `Document` type exported by `@ambiten/core` when defining document interfaces intended for `AmbitenSchema<T>` and `AmbitenModel<T>`.
->
-> ```ts
-> import type {
->   Document
-> } from "@ambiten/core";
-> ```
->
-> The document type used by the schema should also be used by the corresponding model so their generic contracts remain compatible.
->
-> Do not substitute an unrelated MongoDB `Document` type when the Ambiten APIs expect Ambiten's exported document contract.
+## Aggregation and Namespace Boundaries
 
-## Runtime-Aware Execution
+A model can participate in supported MongoDB aggregation operations within its permitted namespace. Aggregation is not a mechanism for sidestepping tenant boundaries: under the strict isolation contract, unsupported namespace-crossing stages such as `$lookup` and `$unionWith` are rejected rather than treated as cross-tenant joins.
 
-Once defined, model operations participate in the active runtime boundary.
+Where authorized information from more than one tenant is needed, resolve each permitted tenant scope through supported runtime operations and combine the results at the application layer.
 
-```ts
-await UserModel.find({});
-```
-
-The operation may consume runtime information such as:
-
-```text
-tenantId
-requestId
-dbName
-collectionName
-transaction session
-runtime metadata
-```
-
-without requiring those values to appear in the ordinary application call.
-
-The model does not necessarily take those values directly from one source.
-
-It resolves an effective operation context.
-
-## Effective Context Resolution
-
-The general model is:
-
-```text
-explicit operation context
-        ↓
-active AmbitenContext
-        ↓
-model defaults
-```
-
-Where a supported operation-level override is supplied, it can take precedence over lower-level runtime or model defaults.
-
-For normal request-aware execution, however, application code can usually remain:
-
-```ts
-await UserModel.find({});
-```
-
-rather than manually recreating the runtime context for every operation.
-
-## Transaction-Aware Models
-
-A model definition does not change when execution enters a transaction.
-
-```ts
-await AmbitenContext.withTransaction(
-  async () => {
-    await UserModel.create(
-      user
-    );
-
-    await AuditModel.create(
-      audit
-    );
-  }
-);
-```
-
-Participating model operations can resolve the active transaction session from execution context.
-
-```text
-Transaction Boundary
-      ↓
-session S1
-      ↓
-UserModel
-      ↓
-AuditModel
-```
-
-The transaction boundary owns commit and rollback behavior.
-
-The model participates in the active transaction; it does not own the surrounding transaction lifecycle.
-
-## Middleware
-
-Model definitions can participate in Ambiten's middleware architecture.
-
-Conceptually:
-
-```text
-before middleware
-      ↓
-model operation
-      ↓
-after middleware
-```
-
-Middleware may support concerns such as:
-
-```text
-validation
-normalization
-policy enforcement
-auditing
-logging
-soft-delete behavior
-instrumentation
-result shaping
-```
-
-Because middleware runs around the model operation, it can participate in the same effective execution context.
-
-This allows model policies to remain independent from the ingress framework.
+For the execution behavior, see [Aggregation and Namespace Boundaries](/models/ambiten-model#aggregation-and-namespace-boundaries).
 
 ## Models and AmbitenClient
 
-`AmbitenModel` and `AmbitenClient` serve different levels of abstraction.
+`AmbitenClient` and `AmbitenModel` solve related problems at different levels:
 
-### Direct Client Usage
+| Use `AmbitenClient` directly when… | Use `AmbitenModel` when… |
+| --- | --- |
+| You need direct, context-aware database access. | You want a reusable, schema-bound operation surface. |
+| You are writing a script, tutorial, or small service. | You want consistent document validation and middleware. |
+| You do not need a dedicated model definition. | You need typed collection behavior and explicit relationships. |
 
-`AmbitenClient` provides context-aware static and instance methods that can be useful for:
-
-```text
-learning Ambiten
-live coding
-YouTube tutorials
-educational examples
-scripts
-small services
-direct database workflows
-gradual adoption
-```
-
-Conceptually:
-
-```text
-AmbitenContext
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-### Model Usage
-
-`AmbitenModel` adds a reusable schema-bound operation surface:
-
-```text
-AmbitenContext
-      ↓
-AmbitenModel
-      ↓
-schema
-middleware
-effective context
-infrastructure resolution
-      ↓
-MongoDB
-```
-
-An application can choose the level of structure appropriate for its needs.
-
-Ambiten's runtime architecture is designed to support growth rather than require maximum complexity from the beginning.
-
-## Progressive Adoption
-
-A small application or tutorial may begin with:
-
-```text
-AmbitenClient
-```
-
-then introduce:
-
-```text
-AmbitenContext
-```
-
-to demonstrate execution-scoped state.
-
-Later it may add:
-
-```text
-AmbitenSchema
-      ↓
-AmbitenModel
-```
-
-for reusable model behavior.
-
-And when application requirements grow further:
-
-```text
-Adapters
-MultiTenantManager
-TenantConfigResolver
-Transactions
-Middleware
-Runtime instrumentation
-```
-
-can be introduced without changing the fundamental execution model.
-
-Conceptually:
-
-```text
-Direct Client
-      ↓
-Context-Aware Client
-      ↓
-Schema + Model
-      ↓
-Framework Adapters
-      ↓
-Multi-Tenant Runtime
-      ↓
-Advanced Infrastructure
-```
-
-The architecture scales upward without requiring every user to start at the final stage.
+An application may start with direct client operations and add `AmbitenSchema`, `AmbitenModel`, adapters, transactions, and multi-tenant infrastructure as its requirements grow. This is progressive adoption, not a requirement to use every component.
 
 ## Recommended Project Structure
 
-For applications with several models, separating schema and model definitions helps keep persistence behavior organized.
+For a small project, a `models/` directory keeps related definitions together:
 
 ```text
 src/
   models/
-    user.model.ts
     user.schema.ts
+    user.model.ts
+  infrastructure/
+    database.ts
 ```
 
-For larger applications, feature-oriented layouts are equally possible:
+For a larger application, feature-oriented organization also works:
 
 ```text
 src/
@@ -779,297 +406,102 @@ src/
     user.schema.ts
     user.model.ts
     user.service.ts
+  infrastructure/
+    database.ts
 ```
 
-The important distinction is conceptual rather than directory-specific:
+The names and directories are examples, not mandatory conventions. The conceptual responsibilities stay distinct:
 
 ```text
-schema
-→ document structure and persistence behavior
-
-model
-→ collection-bound execution surface
-
-service
-→ application workflow
+schema   → document structure, validation, relationship metadata
+model    → reusable collection-bound operation surface
+service  → application workflows
+provider → persistence bindings and infrastructure integration
 ```
 
-Ambiten does not require one particular project layout.
-
-## Model Initialization Is Structural
-
-Model creation or bootstrap registration should prepare structural behavior.
-
-Conceptually:
-
-```text
-Application Startup
-      ↓
-register schema
-      ↓
-register model definition
-```
-
-It should not require the application to resolve a request-specific tenant database merely to define the model.
-
-That work belongs to operation execution.
-
-```text
-Request / Job
-      ↓
-AmbitenContext
-      ↓
-Model Operation
-      ↓
-Effective Context
-      ↓
-Infrastructure Resolution
-```
-
-This keeps model startup independent from request-specific runtime state.
-
-## Recommended Design Approach
-
-Model definitions should remain stable as execution conditions change.
-
-A model should generally not be recreated because:
-
-```text
-the request changed
-the tenant changed
-a transaction started
-the framework changed
-a worker called the same service
-a Lambda invocation began
-```
-
-Instead:
-
-```text
-model definition
-→ stable
-
-execution context
-→ dynamic
-```
-
-Providers should remain responsible for infrastructure relationships.
-
-Schemas should remain focused on persistence-oriented structure and behavior.
-
-Services should remain focused on application workflows.
-
-## One Model, One Clear Collection Boundary
-
-A model should normally represent one clear collection boundary.
-
-For example:
-
-```ts
-const UserModel = new AmbitenModel({
-    collectionName: "users",
-    schema: userSchema,
-    provider: db
-  });
-```
-
-This makes behavior easier to reason about across:
-
-```text
-middleware
-validation
-instrumentation
-runtime context
-database routing
-collection resolution
-```
-
-A predictable model boundary helps preserve architectural clarity as the application grows.
+When a bootstrap or configuration system loads schemas and models from external modules, keep those definitions reusable and free of request-specific state. Module loading conventions should follow the applicable bootstrap configuration documentation.
 
 ## Common Anti-Patterns
 
-### Repeating Runtime Context on Every Operation
+### Recreating a Model Per Request or Tenant
 
-Avoid routinely writing:
+Do not rebuild the same schema and model merely because a request uses a different tenant, session, framework, or worker. Resolve execution-specific state at operation time.
 
-```ts
-await UserModel.find(
-  {},
-  {
-    tenantId,
-    session,
-    dbName
-  }
-);
-```
+### Storing Request State on a Shared Model
 
-when those values already belong to the active runtime execution.
-
-Prefer:
+Avoid mutable request-specific fields on a shared model:
 
 ```ts
-await UserModel.find({});
-```
-
-inside a valid context boundary.
-
-Explicit operation context should be used when the operation intentionally needs a supported override.
-
-### Resolving Tenant Identity Inside the Model
-
-Avoid making the model inspect framework requests:
-
-```text
-req.headers
-GraphQL context
-NestJS ExecutionContext
-Lambda event
-```
-
-to determine the tenant.
-
-Tenant identity should already have been established by the execution boundary.
-
-### Creating Infrastructure Inside the Model Definition
-
-Avoid patterns such as:
-
-```ts
-const client = new MongoClient(...);
-```
-
-solely inside a model declaration.
-
-Client and infrastructure lifecycle should remain separate from model structure.
-
-### Storing Request State on the Model
-
-Avoid:
-
-```ts
+// Avoid: a shared model is not a request-state container.
 UserModel.currentTenant = tenantId;
 ```
 
-A model may be shared by concurrent executions.
+This is an illustrative anti-pattern, **not** a supported `AmbitenModel` property. Concurrent requests should use isolated runtime context.
 
-Request-specific state belongs in the execution context.
+### Repeating Context on Every Operation
 
-### Coupling Schemas to Frameworks
+Do not pass tenant IDs, database names, and sessions throughout application services solely to move state already established in `AmbitenContext`. Use explicit operation context for supported, intentional overrides—not as a substitute for a valid execution boundary.
 
-Schemas should not depend on:
+### Resolving the Tenant Inside the Model
 
-```text
-Express Request
-Fastify Request
-NestJS controller state
-GraphQL resolver context
-Lambda event objects
-```
+A model should not inspect Express headers, GraphQL context objects, Lambda events, or framework controllers to decide which tenant exists. Tenant identity belongs to the appropriate ingress or authorized execution boundary.
 
-Persistence definitions should remain portable.
+### Creating Connections in Model Declarations
+
+Keep `MongoClient` creation, connection lifecycle, tenant registries, and lazy activation separate from model structure. Those are provider and infrastructure concerns.
+
+### Treating Relationship Metadata as Authorization
+
+Neither `TenantReference<T>` nor a `cross-tenant` relationship declaration grants permission to read another tenant. Keep authorization and namespace enforcement in the supported runtime boundary.
+
+### Assuming Implicit Population or Cross-Tenant Joins
+
+A declared relationship does not make `find()` populate records automatically. Do not replace explicit relationship resolution with unsupported aggregation joins to protected namespaces.
 
 ## Framework Independence
 
-A single model can be used behind multiple execution environments.
+The same model definition can be used behind HTTP handlers, GraphQL resolvers, serverless functions, background workers, and scheduled jobs, provided the execution boundary establishes the required runtime state.
 
 ```text
-Express ─────┐
-Fastify ─────┤
-NestJS ──────┤
-GraphQL ─────┤
-Lambda ──────┤
-Worker ──────┘
-             ↓
-        UserModel
+HTTP Handler ──────┐
+GraphQL Resolver ──┤
+Lambda Function ───┤
+Background Worker ─┤
+Scheduled Job ─────┘
+           ↓
+      UserModel
 ```
 
-The host environment determines how execution enters Ambiten.
+Framework-specific context extraction stays outside the model definition.
 
-The model remains concerned with the operation itself.
+## Design Principles
+
+<AmbitenModelPrinciples />
+
+These principles describe reusable model structure, context-aware execution, explicit relationship resolution, and enforced tenant boundaries. They complement this practical guide without turning model construction into a second runtime-architecture overview.
 
 ## Mental Model
 
 ```text
-Schema defines structure.
-
-Model defines the reusable operation surface.
-
-Context defines the current execution.
-
-Provider resolves persistence bindings.
-
-MultiTenantManager owns tenant infrastructure.
-
-AmbitenClient offers direct context-aware database access
-and participates in MongoDB execution.
-
-MongoDB performs persistence.
+AmbitenSchema       → defines data and relationship metadata
+AmbitenModel        → defines the reusable operation surface
+AmbitenContext      → carries ambient execution state
+ModelContext        → supplies effective operation state
+Runtime enforcement → protects tenant and namespace boundaries
+Provider            → resolves persistence bindings
+MultiTenantManager  → owns tenant infrastructure
+AmbitenClient       → bridges to MongoDB
 ```
 
-The compact version is:
-
-```text
-Static model definition.
-
-Dynamic runtime execution.
-```
-
-## Design Principles
-
-The model layer follows a small set of runtime-oriented architectural principles.
-
-<AmbitenModelPrinciples />
-
-These principles keep model definitions stable while allowing execution behavior to adapt across requests, tenants, transactions, frameworks, workers, and infrastructure environments.
+> **Static model definition. Dynamic runtime execution. Explicit relationship resolution. Enforced tenant boundaries.**
 
 ## Summary
 
-Defining an `AmbitenModel` creates a stable, typed, schema-bound execution surface around a MongoDB collection.
+Defining an `AmbitenModel` creates a reusable, typed, schema-bound operation surface. The schema, logical collection, provider relationship, middleware, defaults, and relationship declarations belong to the model's stable definition. Tenant identity, transaction sessions, authorized persistence targets, and explicit relationship resolution belong to operation execution.
 
-A model can combine:
+Applications can also work directly with `AmbitenClient` when a model layer is unnecessary.
 
-- collection configuration,
-- `AmbitenSchema`,
-- provider relationships,
-- TypeScript typing,
-- middleware,
-- model defaults,
-
-while leaving runtime-specific state to execution time.
-
-The core relationship is:
-
-```text
-Model Definition
-      ↓
-Schema + Collection + Provider
-      ↓
-Operation Begins
-      ↓
-Effective Context
-      ↓
-Infrastructure Resolution
-      ↓
-MongoDB
-```
-
-For simple or educational use cases, applications can also work directly with the context-aware `AmbitenClient` APIs and introduce models as additional structure becomes valuable.
-
-Ambiten therefore supports both:
-
-```text
-approachable direct usage
-```
-
-and:
-
-```text
-structured runtime architecture
-```
-
-without changing the underlying principle:
-
-> **Define structure once. Resolve execution dynamically.**
+**Define structure once. Resolve execution dynamically.**
 
 ## See Also
 
@@ -1080,8 +512,8 @@ without changing the underlying principle:
 - [Context](/core/context)
 - [Transactions](/core/transactions)
 - [AmbitenClient](/reference/api/ambiten-client)
-- [Runtime Execution Flow](/architecture/runtime-execution-flow)
 - [Execution Guarantees](/architecture/execution-guarantees)
 - [Multi-Tenancy Overview](/multi-tenancy/overview)
 - [MultiTenantManager](/multi-tenancy/multi-tenant-manager)
-- [Architecture](/architecture/whitepaper)
+- [Dynamic Tenants](/multi-tenancy/dynamic-tenants)
+- [Runtime Execution Flow](/architecture/runtime-execution-flow)

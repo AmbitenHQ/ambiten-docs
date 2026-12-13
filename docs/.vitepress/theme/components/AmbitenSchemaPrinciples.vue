@@ -1,3 +1,4 @@
+
 <template>
   <div class="ambiten-schema-principles">
     <div class="ambiten-schema-principles-card">
@@ -13,46 +14,82 @@
           </strong>
 
           <p>
-            Validation, normalization, lifecycle configuration, middleware,
-            and persistence-oriented policies remain close to the schema
-            instead of being duplicated across application services.
+            Validation, normalization, defaults, lifecycle configuration,
+            and middleware remain close to the schema instead of being
+            duplicated across application services. The schema defines
+            how documents are structured and prepared for persistence.
           </p>
         </div>
 
         <div class="ambiten-schema-principle">
           <strong>
-            Runtime-aware through ModelContext
+            Execution-aware through ModelContext
           </strong>
 
           <p>
             Schema and middleware behavior participate in the effective
-            <code>ModelContext</code> resolved by <code>AmbitenModel</code>,
-            allowing tenant identity, transaction sessions, operation controls,
-            and other execution state to influence persistence behavior.
+            <code>ModelContext</code> resolved by <code>AmbitenModel</code>.
+            Tenant identity, transaction sessions, and operation-specific
+            state can influence execution without becoming part of the
+            static schema definition.
           </p>
         </div>
 
         <div class="ambiten-schema-principle">
           <strong>
-            Centralized persistence policy
+            Centralized schema-level behavior
           </strong>
 
           <p>
-            Cross-cutting persistence concerns can be defined once at the
-            schema boundary and applied consistently to model operations that
-            use that schema.
+            Validation rules, defaults, indexes, middleware, and lifecycle
+            options are declared once and reused across model operations.
+            Schema-level behavior remains consistent without assuming
+            responsibility for runtime authorization or tenant isolation.
           </p>
         </div>
 
         <div class="ambiten-schema-principle">
           <strong>
-            Static definition, deterministic execution
+            Explicit, scope-aware relationships
           </strong>
 
           <p>
-            Schema definitions remain stable while execution-specific state
-            changes per request, tenant, transaction, or runtime boundary,
-            preserving predictable behavior for equivalent operation contexts.
+            Relationships distinguish ordinary
+            <code>ObjectId</code> references from
+            <code>TenantReference</code> values and declare their
+            intended tenant scope. Relationship metadata does not
+            automatically trigger population, joins, cascading updates,
+            or deletions. Resolution remains explicit through
+            <code>populateOne()</code> and
+            <code>populateMany()</code>.
+          </p>
+        </div>
+
+        <div class="ambiten-schema-principle">
+          <strong>
+            Tenant isolation by enforced boundaries
+          </strong>
+
+          <p>
+            Relationship declarations and execution context do not
+            independently authorize cross-tenant access. Namespace
+            isolation and relationship resolution remain subject to
+            runtime enforcement, with cross-tenant operations requiring
+            explicit authorization rather than implicit traversal.
+          </p>
+        </div>
+
+        <div class="ambiten-schema-principle">
+          <strong>
+            Stable definitions, context-sensitive execution
+          </strong>
+
+          <p>
+            Schema definitions remain stable while execution state
+            changes across requests, tenants, and transactions.
+            Runtime defaults are evaluated when documents are created,
+            while middleware and persistence behavior operate against
+            the effective execution context.
           </p>
         </div>
 

@@ -1,3 +1,4 @@
+
 <template>
   <div class="ambiten-model-principles">
     <div class="ambiten-model-principles-card">
@@ -10,14 +11,16 @@
 
         <div class="ambiten-model-principle">
           <strong>
-            Runtime-aware execution
+            Context-aware execution
           </strong>
 
           <p>
-            Model operations consume the active execution context and resolve
-            effective tenant identity, request metadata, transaction state, and
-            supported runtime overrides without requiring those values to be
-            manually propagated through application code.
+            Model operations resolve an effective
+            <code>ModelContext</code> from supported operation
+            inputs, active execution state, and model defaults.
+            Tenant identity, transaction sessions, and request
+            metadata participate without being manually propagated
+            through every application layer.
           </p>
         </div>
 
@@ -27,22 +30,27 @@
           </strong>
 
           <p>
-            Models coordinate operation behavior while providers and
-            <code>MultiTenantManager</code> resolve the client, database,
-            collection, session, and tenant infrastructure required for the
-            active execution.
+            <code>AmbitenModel</code> coordinates schema-aware
+            operations while providers resolve persistence
+            bindings and <code>MultiTenantManager</code>
+            manages tenant infrastructure. Model behavior
+            remains independent of connection ownership
+            and tenant discovery mechanisms.
           </p>
         </div>
 
         <div class="ambiten-model-principle">
           <strong>
-            Deterministic resolution
+            Predictable operation orchestration
           </strong>
 
           <p>
-            Given the same effective context, model configuration, middleware
-            registration, and runtime rules, an operation follows the same
-            resolution path and execution lifecycle.
+            Effective context resolution, middleware ordering,
+            and operation preparation follow defined runtime
+            contracts. Equivalent inputs and runtime conditions
+            produce consistent execution paths without assuming
+            that external infrastructure or middleware side
+            effects are universally deterministic.
           </p>
         </div>
 
@@ -52,9 +60,43 @@
           </strong>
 
           <p>
-            Model definitions remain stable while execution context and
-            resolved infrastructure can vary per request, tenant, transaction
-            scope, worker, or other runtime boundary.
+            Model definitions, schemas, middleware, and relationship
+            declarations remain stable while execution context,
+            tenant infrastructure, transaction sessions, and
+            authorized persistence targets vary across requests,
+            workers, and other runtime boundaries.
+          </p>
+        </div>
+
+        <div class="ambiten-model-principle">
+          <strong>
+            Explicit relationship resolution
+          </strong>
+
+          <p>
+            Declared relationships do not automatically populate
+            related documents or create implicit joins.
+            <code>populateOne()</code> and
+            <code>populateMany()</code> coordinate relationship
+            resolution using the effective execution context,
+            declared relationship scope, and applicable
+            authorization rules.
+          </p>
+        </div>
+
+        <div class="ambiten-model-principle">
+          <strong>
+            Tenant isolation by enforced boundaries
+          </strong>
+
+          <p>
+            Tenant identity and relationship declarations do not
+            independently authorize access. Runtime enforcement
+            protects tenant and namespace boundaries, rejects
+            unsupported cross-tenant operations, and requires
+            explicit authorization for permitted cross-tenant
+            relationship resolution while preserving the
+            calling execution context.
           </p>
         </div>
 

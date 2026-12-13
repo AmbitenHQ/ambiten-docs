@@ -1,607 +1,346 @@
 # Update
 
-Update operations modify existing documents through the Ambiten model layer.
+Update operations modify documents through the `AmbitenModel` runtime rather than bypassing the context, schema, and infrastructure boundaries surrounding persistence.
 
-In Ambiten, an update remains part of the model runtime. It can participate in schema middleware, execution context, tenant-aware infrastructure resolution, transaction session propagation, and instrumentation where those capabilities are configured.
+An update combines a **selection filter** with a **mutation**. Depending on the method and configuration, execution may involve update middleware, schema-aware checks, effective `ModelContext`, tenant-aware infrastructure, transaction participation, and instrumentation.
 
-This keeps mutation logic simple at the API surface while allowing writes to remain aligned with the surrounding runtime.
+> **The model coordinates the mutation. Runtime policy constrains its scope. MongoDB performs the write.**
 
-## The role of updates in the runtime
+## Update operations at a glance
 
-An update operation usually combines two things:
+| Method | Purpose | Result considerations |
+| --- | --- | --- |
+| `updateOne()` | Modify at most one matching document | Returns an update/write result rather than the updated document |
+| `updateMany()` | Apply a mutation to matching documents | May affect multiple records; use carefully scoped filters |
+| `findOneAndUpdate()` | Find and modify a single document | The returned document's before/after behavior depends on the method's supported options |
+| `findOneAndUpsert()` | Find and update, or create when no match exists | May take a create path; understand the method's configured return and validation behavior |
 
-- a filter that identifies the target document
-- a mutation definition that describes the requested change
+The examples below retain the method names used in Ambiten's existing Update documentation. Verify option signatures against the installed `@ambiten/core` version before adding new positional arguments or driver options.
 
-The operation then participates in the normal Ambiten model execution path.
+## Basic update
 
-```text
-Application
-      ↓
-AmbitenModel Update Operation
-      ↓
-AmbitenModel.mergeCtx()
-      ↓
-Effective ModelContext
-      ↓
-Schema / Middleware
-      ↓
-Collection Resolution
-      ↓
-DbProvider / AmbitenClient
-      ↓
-MongoDB
-```
-
-The model can inherit execution state from `AmbitenContext`, combine it with explicit operation context and model defaults, and use the resulting Effective `ModelContext` throughout the mutation.
-
-```text
-explicit operation ModelContext
-        ↓
-active AmbitenContext
-        ↓
-model defaults
-        ↓
-Effective ModelContext
-```
-
-This keeps update behavior aligned with the same runtime model used by other Ambiten model operations.
-
-## Updating a document
-
-Use `updateOne()` for a targeted mutation:
+Use `updateOne()` when the application needs a targeted mutation:
 
 ```ts
 await UserModel.updateOne(
-  {
-    email: "alice@example.com"
-  },
-  {
-    $set: {
-      name: "Updated"
-    }
-  }
+  { email: "alice@example.com" },
+  { $set: { name: "Updated" } }
 );
 ```
 
-This is appropriate when the application needs to modify a matching document but does not need the updated document returned as part of the same operation.
+A successful write call does not necessarily mean a document matched or that its stored values changed. Check the returned update result when the workflow depends on those distinctions.
 
-When the updated document should also be returned, use `findOneAndUpdate()`:
-
-```ts
-const updated =
-  await UserModel.findOneAndUpdate(
-    {
-      email: "alice@example.com"
-    },
-    {
-      $set: {
-        name: "Updated"
-      }
-    }
-  );
-```
-
-This can be useful when downstream application logic needs the resulting persisted state immediately after the mutation.
-
-## Upsert behavior
-
-Upsert-style execution combines matching and creation behavior.
+Use `findOneAndUpdate()` when the workflow also needs a document result:
 
 ```ts
-await UserModel.findOneAndUpsert(
-  {
-    email: "alice@example.com"
-  },
-  {
-    $set: {
-      name: "Alice"
-    }
-  }
+const result = await UserModel.findOneAndUpdate(
+  { email: "alice@example.com" },
+  { $set: { name: "Updated" } }
 );
 ```
 
-If no matching document exists, the operation can create one according to the semantics of the model method and MongoDB update.
+Do not assume the returned document is *after* the update without confirming the method's supported return-document option and default for the installed version.
 
-This pattern can be useful for:
+For a deliberate multi-document mutation:
 
-```text
-synchronization
-provisioning
-state reconciliation
-repeatable setup workflows
+```ts
+await UserModel.updateMany(
+  { status: "pending" },
+  { $set: { status: "processed" } }
+);
 ```
 
-Upsert should not be treated as automatically idempotent.
-
-Reliable idempotency still depends on the filter, uniqueness constraints, mutation semantics, and the surrounding application design.
-
-For example, a stable identifier or unique index may be required to prevent multiple logically equivalent records from being created under concurrent execution.
+A broad filter can affect far more data than intended. Authorization and tenant scope must be enforced independently of whether the filter looks selective.
 
 ## Typical execution flow
 
 <UpdateOperationFlow />
 
-An update can inherit runtime state before the mutation reaches MongoDB.
+The diagram shows a **conceptual** model-operation path, not a promise that every implementation uses the same internal function ordering:
 
 ```text
-AmbitenContext
-      ↓
-AmbitenModel.mergeCtx()
-      ↓
+Application filter + mutation
+           ↓
+AmbitenModel update method
+           ↓
 Effective ModelContext
-      ↓
-Update Middleware
-      ↓
-Collection Resolution
-      ↓
-Provider Resolution
-      ↓
-MongoDB Mutation
-      ↓
-Post-Operation Behavior
+           ↓
+Applicable middleware / mutation preparation
+           ↓
+Tenant, namespace, and mutation-boundary checks
+           ↓
+Model collection + provider infrastructure
+           ↓
+MongoDB write (compatible session when active)
+           ↓
+Supported post-operation hooks / instrumentation
+           ↓
+Method-specific write or document result
 ```
 
-The model owns collection resolution.
+Validation, policy checks, and infrastructure resolution may have additional internal steps. A rejected operation should fail **before an unauthorized write reaches MongoDB**. Policy must apply to the final effective filter and mutation, including changes made by configured middleware.
 
-The provider path resolves the database, MongoDB client, and active session required by the operation.
+## Effective context and runtime scope
 
-## Runtime behavior
-
-In a configured update flow:
-
-- middleware can inspect or modify the mutation
-- execution state can contribute tenant, database, request, and session information
-- the model resolves the target collection
-- the provider resolves the MongoDB infrastructure needed by the operation
-- MongoDB performs the mutation
-- post-operation behavior can observe or transform the result where configured
-
-This allows update behavior to remain consistent across adapters, workers, scripts, background processes, and explicit execution scopes.
-
-## Context-aware updates
-
-Update operations can receive explicit persistence-facing context when a controlled operation needs it:
-
-```ts
-await UserModel.updateOne(
-  {
-    email: "alice@example.com"
-  },
-  {
-    $set: {
-      name: "Updated"
-    }
-  },
-  {
-    tenantId: "tenant-a"
-  }
-);
-```
-
-The Effective `ModelContext` follows the normal precedence:
+`AmbitenModel` can combine supported operation inputs, the active `AmbitenContext`, and model defaults to resolve an effective `ModelContext`.
 
 ```text
-explicit operation ModelContext
-        ↓
-active AmbitenContext
-        ↓
-model defaults
-        ↓
+Supported operation-level values
+                ↓
+Active AmbitenContext
+                ↓
+Model defaults
+                ↓
 Effective ModelContext
 ```
 
-Explicit operation context can be useful for:
+This represents **precedence**, not permission. An explicit `tenantId`, `dbName`, or `collectionName` value must still comply with applicable tenant and namespace isolation rules.
 
-```text
-workers
-maintenance jobs
-scripts
-administrative tooling
-controlled infrastructure workflows
-```
-
-In adapter-managed application flows, explicit overrides usually do not need to be supplied when the necessary execution state has already been established through `AmbitenContext`.
-
-## Middleware around updates
-
-Update middleware can centralize persistence-oriented mutation behavior.
+For ordinary request-aware execution, let the established runtime boundary carry the scope:
 
 ```ts
-userSchema.pre(
-  "updateOne",
-  async (ctx) => {
-    ctx.update.$set = {
-      ...(ctx.update.$set || {}),
-      updatedAt: new Date()
-    };
-  }
-);
-```
-
-Middleware can be useful for concerns such as:
-
-```text
-timestamps
-mutation normalization
-metadata enrichment
-persistence-level policy
-instrumentation hooks
-```
-
-This keeps reusable mutation behavior close to the persistence boundary instead of duplicating it throughout application services and controllers.
-
-Authentication, authorization, approval workflows, and broader business policy should remain explicit application concerns unless they intentionally belong to the persistence layer.
-
-## Validation behavior
-
-Update validation should be understood separately from create-time document validation.
-
-An update often contains mutation operators rather than a complete document:
-
-```ts
-{
-  $set: {
-    name: "Updated"
-  }
-}
-```
-
-Where the model or schema provides update validation, it can be used to protect persistence-level invariants.
-
-However, update operations should not be assumed to validate an entire resulting document unless that behavior is explicitly provided by the configured model or schema path.
-
-Application-level business rules should remain outside schema validation when they do not belong to the persistence contract.
-
-## Transaction-aware updates
-
-Update operations can participate in an active Ambiten transaction when they execute through compatible transaction-aware infrastructure.
-
-```ts
-await AmbitenContext.withTransaction(
+await AmbitenContext.run(
+  { tenantId: "tenant-a", requestId: "update-001" },
   async () => {
-    await UserModel.updateOne(
-      {
-        email: "alice@example.com"
-      },
-      {
-        $set: {
-          name: "Updated"
-        }
-      }
+    return UserModel.updateOne(
+      { email: "alice@example.com" },
+      { $set: { name: "Updated" } }
     );
   }
 );
 ```
 
-The transaction path is:
+The `TenantResolver` or trusted entry boundary establishes identity; `AmbitenModel` does not authenticate the caller by inspecting the incoming HTTP or framework request. The provider and `MultiTenantManager` resolve the permitted database and client infrastructure. The model resolves its collection according to the effective operation contract.
 
-```text
-Transaction Boundary
-      ↓
-AmbitenContext.session
-      ↓
-AmbitenModel.mergeCtx()
-      ↓
-ModelContext.session
-      ↓
-Update Operation
+See [Context Binding](/models/context-binding) and [Provider Contract](/models/provider-contract).
+
+## Middleware and mutation preparation
+
+Configured pre-middleware may normalize or enrich update operations. For example, the existing schema-hook pattern can maintain an `updatedAt` field:
+
+```ts
+userSchema.pre("updateOne", async (ctx) => {
+  ctx.update.$set = {
+    ...(ctx.update.$set || {}),
+    updatedAt: new Date()
+  };
+});
 ```
 
-The enclosing transaction boundary owns:
+This example assumes the existing `updateOne` hook context exposes a mutable `ctx.update` object, as documented in the original page. Confirm that hook shape for the installed release before applying it to other methods or update-pipeline forms.
 
-```text
-start
-commit
-rollback
-completion
+Middleware is suitable for persistence-level concerns such as timestamps, normalization, auditing, and operation metadata. But **middleware modification must not make a mutation exempt from isolation checks**.
+
+In particular, if pre-middleware alters a filter, changes a tenant identity field, or introduces an additional update operator, the final operation must still meet the applicable tenant and namespace policy.
+
+Post-middleware can observe successful operation results and instrumentation can record timing or outcomes where configured. Do not assume every failed validation or rejected operation reaches the normal post-hook path.
+
+## Update validation is not create validation
+
+An update typically contains operators, not an entire replacement document:
+
+```ts
+{
+  $set: { name: "Updated" }
+}
 ```
 
-If a participating MongoDB operation fails and the transaction boundary aborts, participating MongoDB writes can be rolled back together.
+Schema validation during creation does not imply that every partial update validates the entire resulting stored document. Distinguish:
 
-The update operation itself does not own transaction completion.
+- **Document validation:** checks a new or complete document against schema expectations.
+- **Mutation validation:** checks the fields and operators being changed, as supported by the model/schema path.
+- **Runtime boundary enforcement:** checks the permitted tenant, namespace, and protected identity constraints; it must not rely solely on optional validation hooks.
 
-External side effects such as API calls, email delivery, object storage, filesystem writes, or queue publication are not automatically rolled back by the MongoDB transaction.
+Check what each update method validates in the current implementation. In particular, updates involving `$unset`, `$rename`, update pipelines, or nested fields may have different supported handling from a simple `$set`.
 
 ## Tenant-aware update execution
 
-When execution state contains tenant identity and tenant infrastructure has been configured, update operations can participate in tenant-aware persistence resolution.
+A model definition can be reused across tenant-scoped operations:
 
-```ts
-await UserModel.updateOne(
-  {
-    email: "alice@example.com"
-  },
-  {
-    $set: {
-      name: "Updated"
-    }
-  }
-);
+```text
+Trusted tenant identity
+          ↓
+AmbitenContext
+          ↓
+Effective ModelContext
+          ↓
+Applicable tenant / namespace policy
+          ↓
+Provider + MultiTenantManager
+          ↓
+Tenant database + model collection
+          ↓
+MongoDB update
 ```
+
+Two distinct concerns must not be conflated:
+
+1. **Tenant-aware routing** chooses the relevant infrastructure for the resolved tenant.
+2. **Tenant isolation enforcement** rejects an operation that attempts to escape the permitted tenant or namespace.
+
+In Ambiten's **opt-in strict-isolation configuration**, trusted tenant/database/collection mappings and mutation identity checks are intended to prevent conflicting scopes from reaching persistence. A mismatch may surface as `TenantIsolationError`. The precise checks depend on which strict-isolation features are enabled and the operation path; ordinary context propagation by itself is not a security guarantee.
+
+A model must not silently switch to another tenant database because a mutation failed or a caller supplied a conflicting override.
+
+### Shared-collection layouts
+
+When multiple tenants share a collection, a tenant-aware database connection alone does not isolate their documents. The effective update filter must be constrained by a trusted tenant predicate, and protected tenant identity fields must not be changed by an unauthorized mutation.
 
 Conceptually:
 
 ```text
-AmbitenContext.tenantId
-      ↓
-AmbitenModel.mergeCtx()
-      ↓
-ModelContext.tenantId
-      ↓
-Tenant Infrastructure
-      ↓
-Tenant MongoClient / Database
-      ↓
-Model Collection
-      ↓
-Update Operation
+Trusted tenant scope
+        ↓
+Tenant-constrained selection
+        ↓
+Validated final mutation
+        ↓
+Shared collection write
 ```
 
-The application does not need to manually discover or pass the tenant MongoDB client into every update call.
+An application-supplied filter such as `{ email: "alice@example.com" }` is not automatically tenant-safe in shared storage. Application-controlled `$or` conditions, middleware edits, and other filter transformations must not bypass enforced tenant predicates.
 
-The model still owns collection resolution.
+Separate-database or otherwise isolated topologies may enforce tenant separation at the infrastructure boundary instead. Do not add a tenant `$set` or `$match` convention blindly to every storage model.
 
-Tenant infrastructure determines which client and database resources are used.
+## Protected identity and reference fields
 
-The update operation itself does **not** authenticate the caller, authorize tenant access, or independently guarantee tenant isolation.
+Mutation policy must account for both **which document is selected** and **what the update can change**.
 
-Those properties depend on the surrounding authentication, authorization, tenant-resolution strategy, storage topology, and infrastructure configuration.
+Depending on the schema and configured isolation policy, sensitive mutation cases include:
 
-## Shared-collection mutation filtering
+- changing or unsetting a document's tenant identifier;
+- changing a protected tenant-qualified reference;
+- altering a nested reference or identity field through an operator;
+- creating a document through upsert with a conflicting tenant identity.
 
-Some multi-tenant systems separate tenants by database.
+Ambiten's relationship declarations distinguish ordinary `ObjectId` references from tenant-qualified `TenantReference<T>` values. Updating a stored reference does **not** automatically call `populateOne()` or `populateMany()`, authorize a different tenant, or imply cascading writes. Explicit relationship resolution remains separate from mutation semantics.
 
-Others store multiple tenants in a shared collection.
+The earlier v1.3.0 smoke tests established relationship population and aggregation boundaries; they do **not by themselves prove** that every update operator performs deep relationship-reference authorization. Verify the update path before documenting that as an unconditional guarantee.
 
-In a shared-collection topology, tenant identity may also need to be represented in the mutation filter or applied through persistence middleware.
+See [AmbitenSchema](/models/schema) and [Execution Guarantees](/architecture/execution-guarantees).
 
-For example:
+## Upsert behavior
 
-```text
-Shared Collection
-      ↓
-Tenant-Constrained Filter
-      ↓
-Target Document
-      ↓
-Update
-```
-
-This differs from database-level tenant separation:
-
-```text
-Tenant Identity
-      ↓
-Tenant Database
-      ↓
-Model Collection
-      ↓
-Update
-```
-
-Ambiten can carry tenant identity through either execution model, but the application's storage topology determines where data separation is actually enforced.
-
-## Mutation design considerations
-
-Good update design usually starts with targeted filters and explicit mutation operators.
-
-Prefer focused operations such as:
-
-```ts
-{
-  $set: {
-    name: "Updated"
-  }
-}
-```
-
-over replacing more state than necessary.
-
-Other operators such as:
-
-```text
-$set
-$unset
-$inc
-$push
-$pull
-```
-
-should be chosen according to the required mutation semantics.
-
-Full-document replacement should remain intentional because it can overwrite state that the caller did not intend to change.
-
-Broad filters also deserve particular care because they can make destructive or unintended mutation behavior harder to detect.
-
-## Concurrent updates
-
-Runtime context does not remove normal concurrency concerns.
-
-Two operations may still attempt to modify the same document concurrently.
-
-Where correctness depends on previous document state, applications may need techniques such as:
-
-```text
-conditional filters
-version fields
-unique constraints
-transactions
-atomic MongoDB operators
-application-level conflict handling
-```
-
-The appropriate strategy depends on the consistency requirements of the workflow.
-
-Ambiten coordinates execution context and persistence infrastructure; it does not make every concurrent mutation conflict-free.
-
-## Common patterns
-
-Basic partial update:
-
-```ts
-await UserModel.updateOne(
-  {
-    email: "alice@example.com"
-  },
-  {
-    $set: {
-      name: "Updated"
-    }
-  }
-);
-```
-
-Return the updated document:
-
-```ts
-const updated =
-  await UserModel.findOneAndUpdate(
-    {
-      email: "alice@example.com"
-    },
-    {
-      $set: {
-        name: "Updated"
-      }
-    }
-  );
-```
-
-Upsert if missing:
+An upsert combines an update path with a conditional creation path:
 
 ```ts
 await UserModel.findOneAndUpsert(
-  {
-    email: "alice@example.com"
-  },
-  {
-    $set: {
-      name: "Alice"
-    }
-  }
+  { email: "alice@example.com" },
+  { $set: { name: "Alice" } }
 );
 ```
 
-Update inside a transaction:
-
-```ts
-await AmbitenContext.withTransaction(
-  async () => {
-    await UserModel.updateOne(
-      {
-        email: "alice@example.com"
-      },
-      {
-        $set: {
-          name: "Updated"
-        }
-      }
-    );
-
-    await AuditLogModel.create({
-      action: "USER_UPDATED"
-    });
-  }
-);
-```
-
-Both MongoDB operations can participate in the same transaction when they execute through compatible transaction-aware infrastructure.
-
-Explicit execution boundary:
-
-```ts
-await AmbitenContext.run(
-  {
-    tenantId: "tenant-a",
-    requestId: "update-001"
-  },
-  async () => {
-    return UserModel.updateOne(
-      {
-        email: "alice@example.com"
-      },
-      {
-        $set: {
-          name: "Updated"
-        }
-      }
-    );
-  }
-);
-```
-
-## Best practices
-
-Keep update filters selective and intentional.
-
-Prefer operator-based mutations when only part of a document needs to change.
-
-Use middleware for persistence-oriented behavior such as timestamps, normalization, metadata enrichment, and reusable mutation policy.
-
-Do not assume that upsert alone guarantees idempotency.
-
-Use transactions when multiple participating MongoDB operations must succeed or fail as one unit of work.
-
-Keep authentication, authorization, approval logic, and broader business policy outside update middleware unless they deliberately belong to the persistence boundary.
-
-Account for concurrency when correctness depends on existing document state.
-
-Prefer context-driven execution when tenant, request, or transaction state has already been established.
-
-Use explicit `ModelContext` values when a controlled operation intentionally needs different persistence-facing state.
-
-## Mental model
+When no match exists, a document may be inserted according to the method's supported semantics. An upsert therefore deserves both **selection** and **creation** policy checks:
 
 ```text
-Context carries execution.
-
-Model binds execution
-to the update operation.
-
-ModelContext carries
-persistence state.
-
-Middleware can shape
-the mutation.
-
-Infrastructure resolves
-database resources.
-
-MongoDB performs
-the update.
+Tenant-scoped filter
+        ↓
+Existing match? ─── Yes → permitted update
+        │
+        No
+        ↓
+Validated insert candidate
+        ↓
+Permitted insert / otherwise reject
 ```
+
+Do not assume an upsert is idempotent merely because it can insert a missing document. Concurrent upserts can race unless logical identity is protected by appropriate unique indexes and retry/conflict handling. Include tenant identity in uniqueness design where the storage topology requires it.
+
+For MongoDB operator-based upserts, `$setOnInsert` can be useful for fields initialized only on insertion. Verify whether the installed Ambiten method supports the exact desired operator and options contract.
+
+## Transaction-aware updates
+
+Updates can participate in an active MongoDB transaction when resolved infrastructure and the session are compatible:
+
+```ts
+await AmbitenContext.withTransaction(async () => {
+  await UserModel.updateOne(
+    { email: "alice@example.com" },
+    { $set: { name: "Updated" } }
+  );
+
+  await AuditLogModel.create({
+    action: "USER_UPDATED"
+  });
+});
+```
+
+The surrounding transaction boundary manages commit/abort and session lifecycle. A model operation does not independently commit the enclosing transaction. Both operations must be eligible to share the active session and participating MongoDB transaction; a transaction is not a mechanism for bypassing tenant or database policy.
+
+Transactions cover participating MongoDB operations, **not** arbitrary external side effects such as emails, webhooks, filesystem operations, or queue deliveries.
+
+See [Transactions](/core/transactions).
+
+## Concurrent updates and result interpretation
+
+Runtime context does not eliminate concurrency conflicts. Use appropriate MongoDB techniques where correctness depends on the previously stored state: conditional filters, atomic update operators, version checks, uniqueness constraints, or transactions.
+
+An update result can distinguish a matched document from a modified document. A zero-match outcome is not always an error; applications should interpret it according to their own workflow (for example, a missing record versus a failed optimistic-concurrency condition).
+
+For `findOneAndUpdate()`, confirm the supported before/after return behavior. For `findOneAndUpsert()`, confirm which result is returned after either branch. Avoid assuming every successful call returns a newly persisted document.
+
+## Common anti-patterns
+
+**Relying on context as authorization.** A populated `tenantId` identifies execution scope; it does not prove the caller is permitted to write to it.
+
+**Checking only the original filter.** Middleware can alter filters and mutations; final effective inputs must still satisfy applicable isolation rules.
+
+**Allowing tenant identity mutation.** A document must not be moved into a different tenant through unrestricted `$set`, `$unset`, or equivalent operators.
+
+**Using unqualified filters in shared storage.** Filters based only on email, name, or other non-tenant-unique attributes can select the wrong record unless isolation is enforced.
+
+**Treating upsert as inherently safe or idempotent.** The conditional insert path may need additional validation and unique indexes.
+
+**Assuming entire-document validation on partial updates.** Verify the actual method and schema behavior.
+
+**Storing request-specific state on shared models.** Keep tenant/session state in execution scope, not mutable singleton model properties.
+
+## Recommended regression tests
+
+For a release that advertises strict update isolation, test the actual configured implementation for:
+
+1. Same-tenant `updateOne()`, `updateMany()`, `findOneAndUpdate()`, and upsert behavior.
+2. Rejection of mismatched tenant/database/collection overrides in strict mode.
+3. Rejection of unauthorized tenant-identity changes through supported update operators.
+4. Tenant-constrained selection in shared collections, including broad filters and middleware rewrites.
+5. Upsert's insert branch with matching versus conflicting tenant fields.
+6. Active transaction session compatibility and rollback of participating MongoDB writes.
+7. Correct write-result and return-document behavior on no-match and successful updates.
+8. Permitted and denied updates involving tenant-qualified relationship fields, if supported by the implementation.
+
+These are **verification cases**, not claims that every case has already passed in v1.3.0.
 
 ## Summary
 
-Update operations in Ambiten are runtime-aware model mutations.
-
-They can participate in:
+An Ambiten update is a context-aware model mutation coordinated with the schema, configured middleware, runtime infrastructure, and MongoDB write semantics.
 
 ```text
-AmbitenContext
-      ↓
-Effective ModelContext
-      ↓
-Schema / Middleware
-      ↓
-Tenant-Aware Infrastructure
-      ↓
-Transaction Session
-      ↓
-MongoDB
+Application mutation
+        ↓
+AmbitenModel + effective ModelContext
+        ↓
+Configured middleware and mutation preparation
+        ↓
+Applicable tenant / namespace enforcement
+        ↓
+Resolved model collection and DbProvider
+        ↓
+MongoDB write + optional transaction session
+        ↓
+Supported result handling
 ```
 
-The update operation itself does not establish every surrounding guarantee.
-
-Instead, it participates in the execution context, model behavior, persistence policy, tenant infrastructure, transaction state, and concurrency model established around it.
-
-That keeps ordinary mutations straightforward while allowing them to remain aligned with the broader Ambiten runtime.
+> **Define the mutation. Preserve the execution context. Enforce the permitted write boundary.**
 
 ## Related pages
 
 - [Create](/crud/create)
 - [Read](/crud/read)
+- [Aggregate](/crud/aggregate)
+- [AmbitenModel](/models/ambiten-model)
+- [Context Binding](/models/context-binding)
+- [Provider Contract](/models/provider-contract)
 - [Transactions](/core/transactions)
 - [Middleware](/core/middleware)
+- [Execution Guarantees](/architecture/execution-guarantees)
 - [Schema](/models/schema)

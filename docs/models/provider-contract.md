@@ -1,81 +1,59 @@
 ---
 title: Provider Contract
-description: Understand how AmbitenModel resolves databases, MongoDB clients, and transaction sessions through the DbProvider contract.
+description: Understand how DbProvider resolves MongoDB database, client, and session infrastructure for AmbitenModel, scoped execution, and tenant-aware runtime operations.
 ---
 
 # Provider Contract
 
-The provider contract defines how `AmbitenModel` obtains the database infrastructure required to execute an operation.
+The provider contract defines how `AmbitenModel` obtains the MongoDB infrastructure required to execute an operation. It separates the **model's operation and collection responsibilities** from the **database, client, and session resources** needed to execute them.
 
-A provider is any initialized object that implements the `DbProvider` interface.
+A provider is an initialized object implementing `DbProvider`. In most applications, this is an `AmbitenClient` or a provider scoped through supported helpers such as `withTenant(...)`, `withDatabase(...)`, or `withScope(...)`.
 
-In most Ambiten applications, the provider is an `AmbitenClient` or a scoped provider derived from it through helpers such as:
+> **Models coordinate persistence operations and select their collection boundary. Providers resolve database infrastructure. Runtime rules determine which scopes are permitted.**
 
-```text
-withTenant(...)
-withDatabase(...)
-withScope(...)
-```
-
-The contract deliberately separates:
-
-```text
-what operation should execute
-```
-
-from:
-
-```text
-which database infrastructure should execute it
-```
-
-This allows models to remain structurally stable while database, tenant, and transaction state can vary at runtime.
-
-The provider does **not** own collection definition.
-
-Collection ownership remains with `AmbitenModel`, using its configured `collectionName` or a supported `ModelContext.collectionName` override.
+A provider does not define the model's collection, authenticate the caller, or grant permission to cross tenant boundaries. The `DbProvider` interface remains deliberately small; explicit relationship resolution and tenant-isolation rules do not require relationship-specific provider methods.
 
 <DocOverviewCards
   eyebrow="Infrastructure Boundary"
   title="Providers resolve infrastructure; models coordinate operations."
-  description="The provider contract gives AmbitenModel a stable way to obtain databases, MongoDB clients, and sessions while allowing AmbitenClient to remain useful both directly and inside the higher-level model runtime."
+  description="DbProvider gives AmbitenModel a stable database, client, and session contract. AmbitenClient can serve beneath a model or be used directly through its supported context-aware APIs."
   accent="#6d5dfc"
   :signals='[
     "Database resolution",
-    "Client access",
+    "MongoDB client access",
     "Session support",
-    "Runtime context",
+    "Effective ModelContext",
     "Scoped infrastructure"
   ]'
   :cards='[
     {
       "label": "Separation",
-      "title": "Infrastructure stays outside model behavior",
-      "text": "Models retain ownership of operations, collection behavior, schema participation, and middleware while providers supply database, client, and session infrastructure."
+      "title": "Operation behavior stays with the model",
+      "text": "The model owns collection selection, schema participation, middleware, and operation coordination. The provider supplies MongoDB database, client, and session capabilities."
     },
     {
       "label": "Context-Aware",
-      "title": "Resolution can adapt to execution state",
-      "text": "ModelContext and Ambiten runtime context allow tenant identity, database overrides, and transaction state to influence infrastructure without redefining the model."
+      "title": "Infrastructure follows an effective operation scope",
+      "text": "Tenant identity and supported context overrides influence resolution, but context values and scoped providers are not authorization grants."
     },
     {
       "label": "Progressive",
-      "title": "The same client supports simple and advanced usage",
-      "text": "AmbitenClient can be used directly through context-aware APIs or supplied as a DbProvider beneath AmbitenModel for schema-bound runtime execution."
+      "title": "One client supports direct and model-driven usage",
+      "text": "AmbitenClient remains a supported direct execution surface and can also implement DbProvider for schema-bound AmbitenModel operations."
     }
   ]'
   :flow='[
     {
       "label": "Model",
-      "title": "Requests infrastructure"
+      "title": "Coordinates operation and collection"
     },
     {
       "label": "Provider",
-      "title": "Resolves Db / client / session"
+      "title": "Resolves database / client / session"
     },
     {
       "label": "Client",
-      "title": "Provides MongoDB capability"
+      "title": "Provides MongoDB access"
     },
     {
       "label": "MongoDB",
@@ -86,940 +64,447 @@ Collection ownership remains with `AmbitenModel`, using its configured `collecti
 
 ## Core Responsibility
 
-The provider exists to resolve infrastructure.
+A provider resolves infrastructure that an operation is allowed to use. Its responsibilities may include:
 
-It does not own model behavior.
+- returning a MongoDB `Db` for the effective database scope,
+- exposing the corresponding `MongoClient` when needed,
+- creating a `ClientSession` when the runtime establishes a compatible transaction boundary,
+- applying supported fixed, database-scoped, or tenant-scoped infrastructure configuration.
 
-During model execution, a provider can supply:
+`AmbitenModel` retains responsibility for:
 
-```text
-database access
-MongoDB client access
-transaction session creation
-runtime-specific database selection
-scoped infrastructure
-```
+- its configured collection and supported collection overrides,
+- schema behavior, validation, and middleware,
+- preparing and coordinating model operations,
+- executing operations and processing results,
+- explicit relationship resolution through its supported model APIs.
 
-The model remains responsible for concerns such as:
-
-```text
-collection selection
-schema behavior
-middleware
-operation coordination
-query execution
-result processing
-```
-
-Conceptually:
+The separation is conceptual, not an additional network hop:
 
 ```text
 AmbitenModel
-      ↓
+    ↓ effective operation context
 DbProvider
-      ↓
-database / client / session
-      ↓
+    ↓ database / client / session
+MongoDB infrastructure
+    ↓ model-selected collection and operation
 MongoDB
 ```
 
-This separation is one of the central boundaries in Ambiten's model runtime.
-
 ## Contract Shape
 
-The provider contract is intentionally small:
+The provider contract remains:
 
 ```ts
 export interface DbProvider {
-  db(
-    ctx?: ModelContext
-  ): Promise<Db>;
-
-  client?(
-    ctx?: ModelContext
-  ): Promise<MongoClient>;
-
-  startSession?(
-    ctx?: ModelContext
-  ): Promise<ClientSession>;
+  db(ctx?: ModelContext): Promise<Db>;
+  client?(ctx?: ModelContext): Promise<MongoClient>;
+  startSession?(ctx?: ModelContext): Promise<ClientSession>;
 }
 ```
 
-The three capabilities answer different questions.
+| Capability | Role |
+| --- | --- |
+| `db(ctx?)` | Required. Resolves the MongoDB database associated with the supplied scope. |
+| `client?(ctx?)` | Optional. Exposes the corresponding MongoDB client when required by the runtime. |
+| `startSession?(ctx?)` | Optional. Creates a session when the provider supports session-dependent execution. |
 
-```text
-db(ctx?)
-→ Which MongoDB database should this operation use?
+`DbProvider` does not declare `populateOne()`, `populateMany()`, collection-specific query APIs, authorization checks, or tenant discovery. Those functions belong to the relevant model and runtime layers.
 
-client(ctx?)
-→ Which MongoDB client owns that infrastructure?
-
-startSession(ctx?)
-→ How can a session be created for transactional execution?
-```
-
-A provider does not need to expose application-specific business behavior.
-
-Its responsibility is infrastructure resolution.
+An implementation that omits an optional capability should not be assumed to support the corresponding operation. In particular, transaction support depends on compatible client and session capabilities, not on the existence of `db()` alone.
 
 ## Why the Contract Is Small
 
-A narrow contract makes provider implementations easy to reason about.
+`AmbitenModel` can depend on one stable contract whether a provider represents:
 
-`AmbitenModel` does not need to know whether the underlying provider represents:
+- a fixed database,
+- a context-aware `AmbitenClient`,
+- a database-scoped or tenant-scoped provider view,
+- infrastructure resolved dynamically through `MultiTenantManager`,
+- a custom `DbProvider` implementation.
 
-```text
-one fixed database
-a context-aware AmbitenClient
-a tenant-scoped client
-a database-scoped provider
-a custom runtime provider
-```
+The interface describes *what infrastructure can be obtained*, not every policy that decides whether an operation should proceed.
 
-It only needs the infrastructure capabilities defined by `DbProvider`.
+## ModelContext and Provider Resolution
 
-This keeps the model API independent from infrastructure topology.
+`ModelContext` carries operation-specific information relevant to model execution and infrastructure resolution. Depending on the operation, this can include `tenantId`, `requestId`, `dbName`, `collectionName`, `session`, and supported model controls.
 
-## ModelContext
-
-`ModelContext` gives provider resolution operation-specific information.
-
-Conceptually, it may carry runtime state such as:
+Conceptually, the model derives its effective context from:
 
 ```text
-tenantId
-dbName
-collectionName
-session
-request metadata
-runtime metadata
+supported explicit operation inputs
+            ↓
+active AmbitenContext
+            ↓
+model configuration / defaults
+            ↓
+effective ModelContext
 ```
 
-For example:
+Higher-precedence values take effect only where the public operation contract permits an override. **Precedence is not permission:** supplying a value does not automatically authorize access to another tenant, database, or collection.
+
+During model execution, the provider receives the relevant effective context:
 
 ```ts
-const db =
-  await provider.db({
-    tenantId: "tenant-a",
-    dbName: "tenant_a_db"
-  });
+// Conceptual infrastructure resolution inside the model runtime
+const db = await provider.db(ctx);
 ```
 
-This does not mean application code should normally build `ModelContext` manually for every model operation.
+For an explicitly scoped infrastructure workflow, a provider may also be called directly:
 
-In ordinary runtime-aware execution, `AmbitenModel` resolves its effective context and passes the relevant state into the provider layer.
+```ts
+const db = await provider.db({
+  tenantId: "tenant-a",
+  dbName: "tenant_a_db"
+});
+```
+
+This illustrates the contract, not an authentication or authorization mechanism. An application should establish a trusted execution boundary and enforce its access rules before allowing arbitrary scope changes.
+
+See [Context Binding](/models/context-binding) for the effective-context model.
 
 ## Context Resolution Before the Provider
 
-The provider is not responsible for discovering the original request identity.
-
-The execution path is conceptually:
+The provider is not responsible for discovering the tenant of an incoming request.
 
 ```text
-TenantResolver / Explicit Context
-        ↓
+TenantResolver / trusted explicit execution
+            ↓
 AmbitenContext
-        ↓
+            ↓
 AmbitenModel
-        ↓
+            ↓
 Effective ModelContext
-        ↓
+            ↓
+Runtime scope validation / enforcement
+            ↓
 DbProvider
+            ↓
+MongoDB infrastructure
 ```
 
-This distinction matters.
+The division is:
 
-```text
-TenantResolver
-→ Who is the execution for?
+- **TenantResolver:** identifies the tenant at the execution boundary.
+- **AmbitenContext:** carries execution-scoped state.
+- **AmbitenModel:** resolves the effective model-operation context and coordinates operation behavior.
+- **Runtime enforcement:** determines which tenant and namespace scopes are permitted under the configured rules.
+- **DbProvider:** resolves infrastructure satisfying that permitted scope.
+- **MultiTenantManager:** owns registered and dynamically resolved tenant infrastructure when tenancy is configured.
 
-AmbitenContext
-→ What runtime state belongs to it?
-
-AmbitenModel
-→ What effective state applies to this operation?
-
-DbProvider
-→ What database infrastructure satisfies that state?
-```
-
-The provider consumes resolved execution information.
-
-It does not inspect Express, Fastify, NestJS, GraphQL, or Lambda requests to identify the caller's tenant.
+A provider should not inspect framework request objects to independently determine the caller's tenant.
 
 ## How Models Use Providers
 
-A model receives an initialized provider during definition.
-
-For example:
+A model receives a provider as part of its structural definition:
 
 ```ts
-const client =
-  new AmbitenClient({
-    uri: process.env.MONGODB_URI,
-
-    options: {
-      dbName: "pdf-saas"
-    }
-  });
+const client = new AmbitenClient({
+  uri: process.env.MONGODB_URI,
+  options: {
+    dbName: "pdf-saas"
+  }
+});
 
 await client.connect();
 
-const UserModel =
-  new AmbitenModel({
-    collectionName: "users",
-    schema: userSchema,
-    provider: client
-  });
+const UserModel = new AmbitenModel({
+  collectionName: "users",
+  schema: userSchema,
+  provider: client
+});
 ```
 
-The model definition establishes a stable provider relationship.
+The example follows the documented `AmbitenClient` initialization pattern; applications should validate required environment configuration before constructing the client.
 
-When an operation later executes:
+The model definition remains stable across operations:
 
 ```ts
 await UserModel.find({});
 ```
 
-the model can request infrastructure using its effective context.
-
-Conceptually:
+Conceptually, execution combines provider resolution with the model's collection boundary:
 
 ```ts
-const db =
-  await provider.db(ctx);
-
-const collection =
-  db.collection(
-    ctx.collectionName ??
-      modelCollectionName
-  );
-```
-
-The division remains:
-
-```text
-Provider
-→ database / client / session
-
-Model
-→ collection / operation / middleware
-```
-
-## Collection Ownership
-
-The provider does not resolve the model's collection boundary.
-
-That remains the model's responsibility.
-
-For example:
-
-```ts
-const UserModel =
-  new AmbitenModel({
-    collectionName: "users",
-    schema: userSchema,
-    provider: client
-  });
-```
-
-During execution:
-
-```text
-Provider
-→ database
-
-AmbitenModel
-→ users collection
-```
-
-If a supported runtime override supplies:
-
-```ts
-ctx.collectionName
-```
-
-the model can incorporate that override during effective collection resolution.
-
-Keeping collection ownership in the model prevents the provider contract from becoming coupled to individual model definitions.
-
-## Separation of Responsibilities
-
-The architectural boundary can be summarized as:
-
-```text
-Model
-→ operation + collection behavior
-
-Provider
-→ database + client + session resolution
-
-AmbitenClient
-→ context-aware MongoDB capability
-
-MongoDB
-→ persistence
-```
-
-For tenant-aware model execution, another runtime layer may participate:
-
-```text
-AmbitenContext
-      ↓
-AmbitenModel
-      ↓
-DbProvider / MultiTenantManager
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-The exact path depends on the configured execution and provider strategy.
-
-## AmbitenClient as the Default Provider
-
-`AmbitenClient` is the primary `DbProvider` implementation used by Ambiten.
-
-It can satisfy the provider contract through capabilities corresponding to:
-
-```text
-db(...)
-client(...)
-startSession(...)
-```
-
-while also providing its own static and instance-level context-aware execution APIs.
-
-This gives `AmbitenClient` two important roles.
-
-### Provider Role
-
-Used beneath `AmbitenModel`:
-
-```text
-AmbitenModel
-      ↓
-DbProvider
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-### Direct Runtime Role
-
-Used directly:
-
-```text
-AmbitenContext
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-The direct path is particularly useful for:
-
-```text
-tutorials
-educational examples
-YouTube demonstrations
-scripts
-small applications
-manual workflows
-gradual Ambiten adoption
-```
-
-Using `AmbitenClient` directly is not a lesser or invalid form of Ambiten usage.
-
-It is one of the runtime's intended execution surfaces.
-
-## Progressive Usage
-
-Ambiten can therefore be introduced progressively.
-
-A beginner may start with:
-
-```text
-AmbitenClient
-      ↓
-MongoDB
-```
-
-then introduce execution context:
-
-```text
-AmbitenContext
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-and later move toward structured model execution:
-
-```text
-AmbitenContext
-      ↓
-AmbitenModel
-      ↓
-DbProvider
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-More advanced applications can add:
-
-```text
-framework adapters
-MultiTenantManager
-dynamic tenants
-transactions
-middleware
-instrumentation
-```
-
-without changing the basic infrastructure contract.
-
-## Context-Aware AmbitenClient
-
-When used directly, `AmbitenClient` can leverage the active `AmbitenContext` through its context-aware static and instance methods.
-
-Conceptually:
-
-```ts
-await AmbitenContext.run(
-  {
-    dbName: "app_db"
-  },
-
-  async () => {
-    // context-aware AmbitenClient usage
-  }
+// Illustrative internal flow, not an additional public API
+const db = await provider.db(ctx);
+const collection = db.collection(
+  ctx.collectionName ?? modelCollectionName
 );
 ```
 
-The important principle is:
+The runtime must first validate that any explicit database or collection override is supported and permitted. A provider's ability to return a `Db` is not by itself proof that an override is authorized.
+
+## Collection Ownership
+
+The provider resolves the database; the model selects the collection for its operation.
 
 ```text
-explicit execution context
-      ↓
-AmbitenClient
-      ↓
-context-aware database access
+AmbitenModel
+  ├── collectionName: "users"
+  ├── schema and middleware
+  └── operation coordination
+
+DbProvider
+  ├── database
+  ├── MongoDB client (optional)
+  └── session creation (optional)
 ```
 
-This gives users access to Ambiten's execution model without requiring them to define an `AmbitenModel` first.
+A supported `ModelContext.collectionName` override can affect the operation's effective collection. It does **not** redefine the model or create an unrestricted path to any protected namespace.
 
-## Provider Use Inside the Model Runtime
+Collection selection remains subject to runtime rules. Custom providers should not silently remap an operation into a different tenant's database or substitute an unrelated persistence target when resolution fails.
 
-When `AmbitenClient` is supplied as a provider to `AmbitenModel`, the model becomes responsible for the operation lifecycle.
+## AmbitenClient as a Provider and Direct Execution Surface
+
+`AmbitenClient` serves two distinct purposes.
+
+**Provider role:** it supplies infrastructure beneath a model:
 
 ```text
-AmbitenContext
-      ↓
+Application
+    ↓
 AmbitenModel
-      ↓
-Effective ModelContext
-      ↓
-AmbitenClient as DbProvider
-      ↓
+    ↓
+DbProvider (AmbitenClient)
+    ↓
 MongoDB
 ```
 
-In this mode, the model adds capabilities such as:
+**Direct runtime role:** its supported context-aware static and instance APIs allow direct database workflows without requiring schema-bound models:
 
 ```text
-schema behavior
-middleware
-collection ownership
-effective context resolution
-operation coordination
-result processing
-```
-
-while the provider remains focused on infrastructure.
-
-## Static Infrastructure
-
-A simple application can use a provider connected to one stable database boundary.
-
-```ts
-const client =
-  await createAppClient();
-
-const UserModel =
-  new AmbitenModel({
-    collectionName: "users",
-    schema: userSchema,
-    provider: client
-  });
-```
-
-Conceptually:
-
-```text
-UserModel
-      ↓
+Application / AmbitenContext
+    ↓
 AmbitenClient
-      ↓
-app database
+    ↓
+MongoDB
 ```
 
-This pattern is completely valid.
+Direct client usage is valid for tutorials, scripts, small services, maintenance operations, and gradual adoption. It does not automatically mean that the full `AmbitenModel` schema, middleware, or explicit relationship-resolution lifecycle has executed.
 
-An application does not need multi-tenancy or dynamic infrastructure to benefit from `AmbitenModel`.
+## Fixed, Scoped, and Runtime-Aware Providers
 
-## Database-Scoped Providers
+### Static Infrastructure
 
-A provider can intentionally represent a known database boundary.
-
-Conceptually:
+A straightforward application can use a provider tied to an initialized database connection:
 
 ```ts
-const provider =
-  client.withDatabase(
-    "analytics"
-  );
+const client = await createAppClient();
+
+const UserModel = new AmbitenModel({
+  collectionName: "users",
+  schema: userSchema,
+  provider: client
+});
 ```
 
-The resulting provider can then be used by a model whose operations should resolve through that database scope.
+Here, `createAppClient()` represents an application-defined initialization helper, not a required Ambiten export.
 
-```text
-AmbitenModel
-      ↓
-database-scoped provider
-      ↓
-analytics
-```
+There is no requirement to introduce multi-tenancy before the model API is useful.
 
-This can be useful for applications with intentionally separated databases even when multi-tenancy is not involved.
+### Database-Scoped Providers
 
-## Tenant-Scoped Providers
-
-A provider can also intentionally represent a tenant scope.
-
-For example:
+A supported scoped helper can bind a provider view to a known database:
 
 ```ts
-const tenantProvider =
-  client.withTenant(
-    "tenant-a"
-  );
-
-const UserModel =
-  new AmbitenModel({
-    collectionName: "users",
-    schema: userSchema,
-    provider: tenantProvider
-  });
+const provider = client.withDatabase("analytics");
 ```
 
-Conceptually:
+This is useful for explicitly separated databases. Its scope should still be consistent with application access rules and any active runtime boundary.
 
-```text
-UserModel
-      ↓
-tenant-scoped provider
-      ↓
-tenant-a infrastructure
-```
+### Tenant-Scoped Providers
 
-This can be useful for:
-
-```text
-background jobs
-maintenance operations
-controlled tenant workflows
-scripts
-dedicated tenant processes
-```
-
-It represents an explicitly chosen infrastructure scope.
-
-It should not be confused with resolving a tenant from an incoming request.
-
-## Scoped Providers
-
-More complex execution can use a broader scoped provider where supported:
+A provider can intentionally be scoped for work that targets a known tenant:
 
 ```ts
-const provider =
-  client.withScope(...);
+const tenantProvider = client.withTenant("tenant-a");
+
+const UserModel = new AmbitenModel({
+  collectionName: "users",
+  schema: userSchema,
+  provider: tenantProvider
+});
 ```
 
-The purpose of scoped providers is to intentionally bind part of the infrastructure resolution strategy before an operation executes.
+This pattern is useful for controlled jobs, scripts, maintenance tasks, and dedicated tenant workers. `withTenant(...)` selects a tenant-scoped infrastructure view; **it does not authenticate a caller or grant permission to that tenant**.
 
-Conceptually:
+### Additional Scoped Configuration
 
-```text
-Base AmbitenClient
-      ↓
-Scope Helper
-      ↓
-Scoped DbProvider
-      ↓
-AmbitenModel
+Where supported, `withScope(...)` can express a broader predefined infrastructure scope:
+
+```ts
+const provider = client.withScope(/* supported scope */);
 ```
 
-Scoped providers are useful when explicit infrastructure selection is clearer than ambient request-driven resolution.
+Use the current API reference for the exact scope input shape. A scoped view should not be mistaken for an exception to tenant or namespace isolation.
 
-## Runtime-Aware Providers
+### Runtime-Aware Providers
 
-A model provider can also participate in runtime-aware execution.
-
-For example:
+A model can also use a provider that resolves infrastructure from the effective context at operation time:
 
 ```text
-Request
-   ↓
+Request / job
+    ↓
 AmbitenContext
-   ↓
-UserModel
-   ↓
-effective ModelContext
-   ↓
-provider
+    ↓
+AmbitenModel
+    ↓ effective ModelContext
+DbProvider
+    ↓
+Tenant / database infrastructure
 ```
 
-The provider can resolve infrastructure based on the current execution state without requiring the model definition itself to change.
-
-This allows one model definition to participate across:
-
-```text
-different requests
-different databases
-different tenants
-different transactions
-workers
-serverless execution
-```
+The model need not be recreated for each request, tenant, or transaction.
 
 ## Tenant-Aware Infrastructure
 
-When tenant identity is part of the effective execution context, provider resolution may participate in Ambiten's multi-tenant runtime.
-
-Conceptually:
+When `tenantId` is present in a permitted effective context, infrastructure may be resolved through `MultiTenantManager`:
 
 ```text
-AmbitenContext
-tenantId = tenant5
-      ↓
-AmbitenModel
-      ↓
-DbProvider
-      ↓
-tenant-aware infrastructure
-```
-
-Where `MultiTenantManager` participates, the broader path becomes:
-
-```text
-tenantId
-   ↓
+Effective ModelContext.tenantId
+            ↓
 MultiTenantManager
-   ↓
-TenantConfig
-   ↓
-tenant client
-   ↓
-database
+            ↓
+registered tenant?
+    ├── yes → existing configuration
+    └── no  → TenantConfigResolver (if configured)
+                    ↓
+                registration
+            ↓
+tenant client and database
 ```
 
-The provider contract does not itself define the tenant registry or dynamic tenant discovery policy.
+A missing or unresolved tenant must not silently fall back to another tenant's database. Tenant discovery and connection lifecycle belong to the multi-tenant runtime, not the `DbProvider` interface itself.
 
-Those belong to the multi-tenant runtime.
+See [MultiTenantManager](/multi-tenancy/multi-tenant-manager) and [Dynamic Tenants](/multi-tenancy/dynamic-tenants).
 
-## Dynamic Tenants
+## Provider Resolution and Tenant Isolation
 
-If a tenant has not yet been registered, tenant infrastructure may first be discovered through `MultiTenantManager` and `TenantConfigResolver`.
+The ability to request `db({ tenantId, dbName })` is not an authorization capability. Tenant identity, a configured scoped provider, and a relationship declaration all describe *intended scope*, not independently granted access.
 
-Conceptually:
+A protected execution path must apply the runtime's isolation rules before using the resolved persistence resources. That includes validation of supported database and collection overrides and rejection of unauthorized cross-tenant or protected-namespace access.
 
 ```text
-tenant5
-   ↓
-resolveTenant()
-   ↓
-not registered
-   ↓
-TenantConfigResolver
-   ↓
-register tenant
-   ↓
-getClient()
-   ↓
-database
+Effective ModelContext
+       ↓
+Validate permitted tenant / database / collection scope
+       ├── denied → reject operation
+       └── allowed
+             ↓
+          DbProvider
+             ↓
+          MongoDB
 ```
 
-The model still sees the same provider contract.
+A custom provider can return arbitrary MongoDB handles; the `DbProvider` TypeScript interface alone cannot guarantee secure isolation. An application integrating custom providers must preserve the runtime's access checks and must not expose raw provider methods as an unrestricted tenant-switching API.
 
-That is one of the advantages of separating the contract from the implementation behind it.
+## Provider Participation in Relationship Resolution
+
+Ambiten relationship metadata can distinguish ordinary `ObjectId` references from tenant-qualified `TenantReference<T>` values. Declared `Relationship<T>` metadata describes the intended relationship; it does not automatically perform population, joins, or cascading changes.
+
+Explicit model operations such as `populateOne()` and `populateMany()` may require infrastructure for a permitted related-data scope. The model/runtime relationship-resolution path determines whether the reference is valid and whether that scope is authorized; providers supply database and client infrastructure only after the applicable rules have been satisfied.
+
+```text
+Explicit relationship resolution
+             ↓
+Reference metadata + effective ModelContext
+             ↓
+Tenant / relationship authorization and scope checks
+       ├── denied → reject
+       └── allowed
+             ↓
+Provider resolution for permitted target
+             ↓
+Related document retrieval
+             ↓
+Return to caller's execution scope
+```
+
+Where supported cross-tenant resolution temporarily enters a different execution scope, the surrounding caller context must be preserved and restored. The provider does not decide which relationships may cross tenant boundaries and needs no `populate` method in its interface.
+
+Normal aggregation and relationship resolution are not interchangeable. Protected namespaces and cross-tenant access restrictions must not be bypassed through direct aggregation joins or provider-level database switching.
 
 ## Transaction Sessions
 
-The optional `startSession(...)` capability allows transaction-aware infrastructure to remain behind the provider abstraction.
+The optional `startSession(ctx?)` capability exposes a way for the surrounding transaction runtime to create a MongoDB session:
 
 ```ts
-const session =
-  await provider.startSession?.(
-    ctx
-  );
+const session = await provider.startSession?.(ctx);
 ```
 
-When Ambiten establishes a transaction boundary, the active session can then become part of the execution context used by participating operations.
-
-Conceptually:
+This is a capability illustration, not a recommendation to create a session for every model operation. When a compatible session is already active, participating operations should use it through their effective context.
 
 ```text
-DbProvider
-      ↓
-startSession()
-      ↓
-ClientSession
-      ↓
-AmbitenContext
-      ↓
-Model A
-      ↓
-Model B
-```
-
-The session belongs to the transaction boundary.
-
-Models participate in that session without needing to construct it themselves.
-
-## Active Session Resolution
-
-Once a transaction session is part of the effective context, ordinary model operations should use that runtime state instead of creating independent sessions for every operation.
-
-```text
-Transaction Boundary
-      ↓
-session S1
-      ↓
-UserModel
-      ↓
-AuditModel
-```
-
-The provider contract makes session capability available.
-
-The transaction runtime determines when that session should be created and used.
-
-## Provider Contract and Effective Context
-
-The model's effective context is resolved before provider access.
-
-The general precedence remains:
-
-```text
-explicit operation context
+Transaction boundary
         ↓
-active AmbitenContext
+Compatible ClientSession
         ↓
-model defaults
+AmbitenContext / effective ModelContext
+        ↓
+Model A → Model B
+        ↓
+Transaction boundary completes or aborts
 ```
 
-The provider then receives the resulting operation context.
+A MongoDB session belongs to the client that created it. Operations in a transaction must use compatible client and session bindings. A tenant or provider change cannot be assumed to share the same transaction across different MongoDB clients or deployments.
 
-```text
-AmbitenModel
-      ↓
-Effective ModelContext
-      ↓
-DbProvider
-```
+`AmbitenModel` participates in the transaction. The enclosing transaction boundary owns commit, abort, and session lifecycle; `DbProvider.startSession()` does not by itself promise distributed or cross-tenant transactions.
 
-This prevents providers from having to reconstruct model-specific precedence rules independently.
-
-## Direct Client Usage vs Provider Usage
-
-These two paths should be understood separately.
-
-### Direct Usage
-
-```text
-Application
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-or:
-
-```text
-AmbitenContext
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-This is ideal when direct database access is sufficient.
-
-### Model Usage
-
-```text
-Application
-      ↓
-AmbitenModel
-      ↓
-DbProvider
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-This adds the model runtime around the same underlying infrastructure capabilities.
-
-The provider contract is what allows these approaches to coexist cleanly.
+See [Transactions](/core/transactions).
 
 ## Custom Provider Implementations
 
-Because the model depends on `DbProvider` rather than one hard-coded client implementation, applications can provide another implementation when necessary.
-
-A custom provider must satisfy the relevant contract:
+Applications may implement `DbProvider` directly, provided they satisfy its required database contract:
 
 ```ts
 export interface DbProvider {
-  db(
-    ctx?: ModelContext
-  ): Promise<Db>;
-
-  client?(
-    ctx?: ModelContext
-  ): Promise<MongoClient>;
-
-  startSession?(
-    ctx?: ModelContext
-  ): Promise<ClientSession>;
+  db(ctx?: ModelContext): Promise<Db>;
+  client?(ctx?: ModelContext): Promise<MongoClient>;
+  startSession?(ctx?: ModelContext): Promise<ClientSession>;
 }
 ```
 
-The mandatory capability is:
+When developing a custom provider:
 
-```text
-db(...)
-```
+- Implement `db(ctx?)` and expose optional client/session capabilities only when supported.
+- Resolve resources consistently for the effective and authorized scope.
+- Do not substitute another tenant's resources when configuration or resolution fails.
+- Ensure any `ClientSession` belongs to the compatible MongoDB client.
+- Keep tenant discovery, authentication, and authorization in their designated runtime or application layers.
+- Preserve model collection ownership and do not absorb schema, query, or business behavior.
 
-while:
-
-```text
-client(...)
-startSession(...)
-```
-
-are optional capabilities.
-
-A custom provider should preserve the responsibility boundary:
-
-```text
-resolve infrastructure
-```
-
-rather than absorbing schema, query, or application orchestration behavior.
-
-## Why the Provider Contract Exists
-
-Without a provider boundary, models would need to know too much about infrastructure.
-
-They could become responsible for:
-
-```text
-MongoClient construction
-database switching
-tenant routing
-session creation
-connection lifecycle
-runtime infrastructure policy
-```
-
-That would make model definitions harder to reuse and more tightly coupled to one deployment topology.
-
-The provider contract instead allows:
-
-```text
-stable model
-+
-dynamic infrastructure
-```
-
-without collapsing both responsibilities into the same object.
-
-## What the Provider Does Not Own
-
-A provider does not own:
-
-```text
-collection schema
-model middleware
-query semantics
-business workflows
-HTTP request handling
-tenant authentication
-tenant authorization
-application routing
-```
-
-It also does not define the original execution boundary.
-
-Those concerns belong elsewhere in the runtime.
+The interface establishes substitutability for infrastructure resolution; it is not a complete security or transaction implementation.
 
 ## Common Anti-Patterns
 
-### Creating a New Client Per Model Operation
+### Creating a MongoDB Client Per Operation
 
-Avoid treating `DbProvider` as a signal to create new infrastructure for every call.
+Avoid treating each call to `db(ctx?)` as a reason to create a new connection. Client resources are generally reusable, while `ModelContext` is operation-scoped. Tenant registration and lazy connection activation should be coordinated by the appropriate runtime manager.
 
-Runtime clients are usually long-lived resources.
+### Putting Collection and Query Logic in the Provider
 
-Execution state is short-lived.
+Avoid implementations that inspect all model schemas or choose collections based on hidden rules. The provider should resolve infrastructure; models own collection selection and operation behavior.
 
-```text
-MongoDB client
-→ reusable infrastructure
+### Determining Request Identity in the Provider
 
-ModelContext
-→ execution-specific state
-```
+Avoid passing raw Express, Fastify, GraphQL, or Lambda request objects into `DbProvider` merely to discover a tenant. Resolve and validate identity at the execution boundary.
 
-### Putting Collection Logic in the Provider
+### Treating Scope Helpers as Authorization
 
-Avoid requiring a provider to understand every model's collection.
+Avoid assuming that `withTenant(...)`, `withDatabase(...)`, `withScope(...)`, or an explicit `ModelContext` override gives arbitrary access to another tenant or protected namespace. Permission and infrastructure selection are distinct concerns.
 
-The provider returns the database boundary.
+### Changing Persistence Targets on Failure
 
-The model resolves its collection.
+An unresolved tenant or unavailable database should not silently route to a default or unrelated target. Fail through the appropriate runtime boundary instead.
 
-### Resolving Request Identity Inside the Provider
+### Assuming a Session Works Across Different Clients
 
-Avoid passing framework request objects into the provider solely to determine the tenant.
+A session from one MongoDB client is not a universal cross-client transaction handle. Preserve the transaction's client and scope compatibility.
 
-Prefer:
+### Treating Direct AmbitenClient Usage as Incorrect
 
-```text
-request
-   ↓
-TenantResolver
-   ↓
-AmbitenContext
-   ↓
-ModelContext
-   ↓
-Provider
-```
-
-### Treating Direct AmbitenClient Usage as an Anti-Pattern
-
-Direct client usage is supported.
-
-The model layer should be introduced when its additional structure is useful, not because direct context-aware database access is considered incorrect.
+Direct client usage is an intentional Ambiten execution path. Introduce `AmbitenModel` when schema binding, middleware, model policies, or explicit model relationship operations are useful.
 
 ## Runtime Relationship
 
@@ -1033,139 +518,84 @@ The model layer should be introduced when its additional structure is useful, no
   ]'
 />
 
-For the model path:
+The model-based path is:
 
 ```text
+Execution Boundary
+      ↓
 AmbitenContext
       ↓
 AmbitenModel
       ↓
-Effective ModelContext
+Effective ModelContext + runtime scope checks
       ↓
-DbProvider
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-For direct context-aware usage:
-
-```text
-AmbitenContext
+DbProvider / MultiTenantManager
       ↓
 AmbitenClient
       ↓
 MongoDB
 ```
 
-Both use the same underlying principle:
+The direct context-aware path remains:
 
 ```text
-execution state
-+
-database capability
+Application / AmbitenContext
+      ↓
+AmbitenClient
+      ↓
+MongoDB
 ```
 
-without requiring infrastructure state to leak through application APIs.
+Direct client access follows the applicable client/runtime contract; it should not be described as automatically traversing the model's schema or relationship-resolution lifecycle.
 
 ## Mental Model
 
 ```text
-Model
-= operation + collection boundary
+AmbitenModel
+→ operation, schema behavior, and collection boundary
 
-Provider
-= database + client + session contract
+ModelContext
+→ effective state for this operation, not authorization
 
-AmbitenClient
-= context-aware MongoDB execution surface
-  and default provider implementation
+DbProvider
+→ database / client / optional session capabilities
 
 MultiTenantManager
-= tenant infrastructure ownership
+→ tenant configuration and infrastructure lifecycle
+
+Runtime isolation rules
+→ which tenant / namespace scopes are permitted
+
+AmbitenClient
+→ direct context-aware MongoDB access and provider capability
 
 MongoDB
-= persistence
+→ persistence
 ```
 
-Or more compactly:
-
-```text
-Model asks where.
-
-Provider answers with infrastructure.
-
-AmbitenClient can answer directly
-or serve beneath the model runtime.
-```
+> **The model defines the operation. The runtime enforces the permitted scope. The provider resolves infrastructure. MongoDB executes the operation.**
 
 ## Summary
 
-The `DbProvider` contract gives `AmbitenModel` a stable interface for obtaining database infrastructure during execution.
+`DbProvider` remains a narrow infrastructure contract: `db(ctx?)`, optional `client(ctx?)`, and optional `startSession(ctx?)`. It supports fixed, scoped, and runtime-aware infrastructure while keeping model definitions stable.
 
-It separates:
+For Ambiten v1.3.0, the important clarification is not a larger provider interface. It is the separation between **context-based resolution**, **explicit relationship operations**, and **authorization / tenant-isolation enforcement**. Authorized relationship resolution may reuse provider infrastructure, but provider methods do not grant permission or replace model-level relationship semantics.
 
-```text
-model behavior
-```
+`AmbitenClient` continues to support both direct context-aware usage and provider-backed model operations. Transaction participation must respect compatible MongoDB client and session boundaries.
 
-from:
-
-```text
-database / client / session resolution
-```
-
-while allowing the same infrastructure implementation to adapt to:
-
-- fixed databases,
-- database-scoped providers,
-- tenant-scoped providers,
-- runtime-aware execution,
-- transaction sessions,
-- multi-tenant infrastructure.
-
-`AmbitenClient` is the primary implementation of that contract, but it is more than an internal provider.
-
-Its context-aware static and instance APIs also allow applications to use Ambiten directly without introducing a model layer first.
-
-The two paths therefore coexist:
-
-```text
-DIRECT
-
-AmbitenContext
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-and:
-
-```text
-MODEL RUNTIME
-
-AmbitenContext
-      ↓
-AmbitenModel
-      ↓
-DbProvider
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-That makes the provider contract useful both for approachable Ambiten usage and for larger runtime architectures.
+> **Stable provider contract. Dynamic infrastructure resolution. Enforced execution boundaries.**
 
 ## Related Pages
 
 - [AmbitenModel](/models/ambiten-model)
 - [Defining Models](/models/defining-models)
 - [Context Binding](/models/context-binding)
+- [AmbitenSchema](/models/schema)
 - [AmbitenClient](/reference/api/ambiten-client)
 - [Transactions](/core/transactions)
 - [Multi-Tenancy Overview](/multi-tenancy/overview)
+- [Tenant Resolution](/multi-tenancy/tenant-resolver)
 - [MultiTenantManager](/multi-tenancy/multi-tenant-manager)
+- [Dynamic Tenants](/multi-tenancy/dynamic-tenants)
+- [Execution Guarantees](/architecture/execution-guarantees)
 - [Runtime Execution Flow](/architecture/runtime-execution-flow)

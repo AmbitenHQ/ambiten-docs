@@ -1,5 +1,6 @@
 <template>
   <div class="crud-flow crud-flow-aggregate">
+    <!-- Pipeline input -->
     <div class="crud-flow-step crud-flow-step-input">
       <span class="crud-flow-eyebrow">Input</span>
       <strong>Aggregation pipeline enters the model boundary</strong>
@@ -7,37 +8,63 @@
 
     <div class="crud-flow-arrow" aria-hidden="true">→</div>
 
+    <!-- Effective model context -->
+    <div class="crud-flow-step crud-flow-step-context">
+      <span class="crud-flow-eyebrow">Effective Context</span>
+      <strong>Supported inputs, ambient state, and model defaults resolve</strong>
+    </div>
+
+    <div class="crud-flow-arrow" aria-hidden="true">→</div>
+
+    <!-- Aggregate middleware -->
     <div class="crud-flow-step crud-flow-step-pre">
       <span class="crud-flow-eyebrow">Pre Hooks</span>
-      <strong>Middleware can inject policy or reshape pipeline stages</strong>
+      <strong>Configured middleware may inspect or prepare the pipeline</strong>
     </div>
 
     <div class="crud-flow-arrow" aria-hidden="true">→</div>
 
-    <div class="crud-flow-step crud-flow-step-context">
-      <span class="crud-flow-eyebrow">Runtime Scope</span>
-      <strong>Tenant, database, and transaction scope resolve from context</strong>
+    <!-- Applicable runtime isolation -->
+    <div class="crud-flow-step crud-flow-step-guard">
+      <span class="crud-flow-eyebrow">Namespace Boundary</span>
+      <strong>Applicable isolation rules constrain the executed pipeline and target</strong>
     </div>
 
     <div class="crud-flow-arrow" aria-hidden="true">→</div>
 
+    <!-- Infrastructure -->
+    <div class="crud-flow-step crud-flow-step-provider">
+      <span class="crud-flow-eyebrow">Runtime Resolution</span>
+      <strong>Model collection and provider resolve permitted MongoDB resources</strong>
+    </div>
+
+    <div class="crud-flow-arrow" aria-hidden="true">→</div>
+
+    <!-- Database execution -->
     <div class="crud-flow-step crud-flow-step-db">
       <span class="crud-flow-eyebrow">Execution</span>
-      <strong>MongoDB executes the pipeline against the resolved collection</strong>
+      <strong>MongoDB executes the pipeline in the resolved operation scope</strong>
     </div>
 
     <div class="crud-flow-arrow" aria-hidden="true">→</div>
 
+    <!-- Operation-dependent result handling -->
     <div class="crud-flow-step crud-flow-step-post">
-      <span class="crud-flow-eyebrow">Post Hooks</span>
-      <strong>Middleware can observe results and emit runtime signals</strong>
+      <span class="crud-flow-eyebrow">Result Processing</span>
+      <strong>Supported post-hooks and instrumentation observe operation outcomes</strong>
     </div>
 
     <div class="crud-flow-arrow" aria-hidden="true">→</div>
 
+    <!-- Output strategy -->
     <div class="crud-flow-step crud-flow-step-result">
-      <span class="crud-flow-eyebrow">Output</span>
-      <strong>Result set, stream, or cached response returns to the caller</strong>
+      <span class="crud-flow-eyebrow">Output Strategy</span>
+      <strong>Materialized results, a stream, or scoped cached data return as supported</strong>
     </div>
+
+    <p class="crud-flow-note">
+      Conceptual execution path for a cache miss. A permitted cache hit can
+      return earlier; streams use their own incremental consumption lifecycle.
+    </p>
   </div>
 </template>

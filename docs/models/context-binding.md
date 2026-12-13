@@ -1,1020 +1,452 @@
 ---
 title: Context Binding
-description: Understand how AmbitenModel combines execution context, model defaults, transaction state, and infrastructure resolution during runtime operations.
+description: Understand how AmbitenContext, effective ModelContext, permitted operation overrides, tenant boundaries, transaction sessions, and infrastructure resolution work together during AmbitenModel and AmbitenClient execution.
 ---
 
 # Context Binding
 
-Context binding is the mechanism that allows `AmbitenModel` to execute against the active runtime state without forcing infrastructure concerns through every layer of an application.
-
-In Ambiten, models do not operate as isolated collection wrappers.
-
-They execute inside a managed runtime boundary where execution-specific information such as:
-
-```text
-tenant identity
-request metadata
-database overrides
-collection overrides
-transaction session
-logger metadata
-custom runtime metadata
-```
-
-can participate in model execution automatically.
-
-This allows a model call to remain structurally simple:
+Context binding connects **the execution state established at a runtime boundary** to **the persistence operation that needs it**. In Ambiten, an application can use a reusable `AmbitenModel` without passing a tenant identifier, database selection, transaction session, or request metadata through every service method.
 
 ```ts
 await UserModel.find({});
 ```
 
-while the runtime determines the effective context and infrastructure required for that operation.
+The call is simple because the operation resolves the state available to it through Ambiten's context and infrastructure contracts. For model operations, that resolved state is an **effective `ModelContext`**.
 
-Context binding is therefore the connection between:
+> **The boundary establishes execution. `AmbitenContext` carries state. `AmbitenModel` resolves effective operation context. Runtime enforcement determines which persistence scope is permitted.**
 
-```text
-execution state
-```
-
-and:
-
-```text
-model execution
-```
+Context binding is not limited to models: supported direct `AmbitenClient` workflows may also use ambient context, explicit context, or deliberately scoped client helpers. The model-specific merging and schema behavior described here apply when an operation enters through `AmbitenModel`.
 
 ## Why Context Binding Exists
 
-In conventional application architectures, runtime state often leaks progressively into application APIs.
-
-A service may begin with:
+Without execution-scoped context, infrastructure details can spread through an application's interfaces:
 
 ```ts
-createUser(data);
+createUser(tenantId, dbName, session, requestId, data);
 ```
 
-and eventually become:
+Every controller, service, and repository may then need to pass the same values onward, even when that layer does not use them. This is especially fragile when applications introduce transactions, workers, framework adapters, or more than one tenant.
+
+Ambiten instead allows an execution boundary to establish state once:
 
 ```ts
-createUser(
-  tenantId,
-  dbName,
-  session,
-  requestId,
-  data
+await AmbitenContext.run(
+  { tenantId: "tenant-a", requestId: "req-123" },
+  async () => UserModel.create(data)
 );
 ```
 
-The same infrastructure values then propagate through:
-
-```text
-controller
-   ↓
-service
-   ↓
-repository
-   ↓
-model
-```
-
-This creates several problems:
-
-- tenant identity becomes application plumbing,
-- transaction sessions depend on manual propagation,
-- database selection spreads into business services,
-- framework-specific request state leaks into domain APIs,
-- execution rules become inconsistent between application paths.
-
-Ambiten moves those concerns into the runtime.
-
-Instead of requiring every layer to forward:
-
-```text
-tenantId
-session
-dbName
-requestId
-```
-
-the execution boundary establishes runtime state once.
-
-Model execution can then consume that state when required.
+Downstream code can focus on application behavior. Context binding provides **state propagation**, while infrastructure resolution and runtime enforcement decide how—and whether—that state can be used for a persistence operation.
 
 ## The Binding Model
 
-Context binding is produced by several runtime layers working together.
-
 ```text
-Execution Boundary
-      ↓
-AmbitenContext
-      ↓
-AmbitenModel
-      ↓
-Effective Context
-      ↓
-Infrastructure Resolution
-      ↓
+Application / External Event
+             ↓
+Execution Boundary (adapter or explicit helper)
+             ↓
+AmbitenContext (ambient execution state)
+             ↓
+AmbitenModel (model operation)
+             ↓
+Effective ModelContext
+             ↓
+Runtime scope and authorization checks
+             ↓
+Provider / MultiTenantManager
+             ↓
 AmbitenClient
-      ↓
+             ↓
 MongoDB
 ```
 
 <ContextBindingFlow />
 
-Each layer owns a distinct responsibility.
+Each layer has a different responsibility:
+
+| Layer | Responsibility |
+| --- | --- |
+| Execution boundary | Establishes the execution scope and relevant trusted input. |
+| `AmbitenContext` | Carries execution-scoped state across supported asynchronous work. |
+| `AmbitenModel` | Coordinates schema-aware operations and resolves effective `ModelContext`. |
+| Runtime enforcement | Applies supported tenant, namespace, relationship-scope, and authorization rules. |
+| Provider | Resolves permitted persistence bindings for the operation. |
+| `MultiTenantManager` | Manages tenant configuration, registration, and client resources. |
+| `AmbitenClient` | Provides direct context-aware database access and the MongoDB-facing execution bridge. |
+| MongoDB | Executes the permitted database operation. |
+
+This is a conceptual model, not a claim that every operation executes each layer in the same sequence. For example, direct `AmbitenClient` usage does not first pass through `AmbitenModel`.
+
+## Establishing an Execution Boundary
+
+### Adapter-Managed Entry
+
+A configured adapter can establish an Ambiten boundary for a host environment before application code runs:
 
 ```text
-Execution Boundary
-→ establishes execution
-
+HTTP / GraphQL / Other Host
+           ↓
+Configured Adapter or Integration
+           ↓
 AmbitenContext
-→ carries execution state
-
+           ↓
+Application Logic
+           ↓
 AmbitenModel
-→ consumes and resolves effective context
-
-Provider
-→ resolves infrastructure bindings
-
-MultiTenantManager
-→ owns tenant infrastructure
-
-AmbitenClient
-→ bridges resolved infrastructure to MongoDB
 ```
 
-Context binding is therefore not simply:
+Express, GraphQL, workers, Lambda handlers, and other framework environments are possible entry points. **The availability of a particular adapter depends on the packages and integrations actually installed**; naming an environment does not imply that Ambiten automatically supplies an adapter for it.
 
-```text
-Context → Client
-```
+The adapter or integration is responsible for converting permitted ingress information into runtime state. A model should not inspect an Express request, GraphQL resolver context, or Lambda event to discover the tenant itself.
 
-It is the process by which execution state becomes meaningful to an individual model operation.
+### Explicit Entry
 
-## Bound Execution State
-
-An Ambiten execution boundary may carry values such as:
-
-```text
-tenantId
-requestId
-dbName
-collectionName
-transaction session
-debug state
-logger metadata
-custom metadata
-```
-
-Those values may originate from different runtime entry mechanisms.
-
-### Adapter-Managed Execution
-
-For supported frameworks:
-
-```text
-Express
-Fastify
-NestJS
-GraphQL
-AWS Lambda
-      ↓
-Adapter
-      ↓
-Adapter Runtime
-      ↓
-AmbitenContext
-```
-
-### Explicit Execution
-
-Outside adapter-managed environments:
+Workers, jobs, scripts, and custom runtimes can establish context explicitly:
 
 ```ts
 await AmbitenContext.run(
   {
     tenantId: "tenant-a",
-    requestId: "job-123"
+    requestId: "job-42",
   },
-
   async () => {
     await UserModel.find({});
   }
 );
 ```
 
-This is useful for:
+Explicitly establishing a tenant identity is **not proof that the caller is authorized** to use that tenant. Authentication, trusted tenant selection, and application authorization must be handled by the appropriate surrounding layer, and runtime access checks still apply.
 
-```text
-workers
-scheduled jobs
-queue consumers
-maintenance tasks
-custom runtimes
-```
+### Transaction Entry
 
-### Transaction Execution
-
-A transaction can add an active MongoDB session to the execution state:
+A supported transaction boundary can make an active MongoDB session available to participating operations:
 
 ```ts
-await AmbitenContext.withTransaction(
-  async () => {
-    await UserModel.create(data);
-  }
-);
+await AmbitenContext.withTransaction(async () => {
+  await UserModel.create(data);
+  await AuditModel.create(log);
+});
 ```
 
-Context binding allows all of these execution styles to feed the same model runtime.
+The transaction boundary owns session and completion behavior; the individual model calls participate in it.
 
-## Context-Aware Execution
+## Ambient Execution State
 
-Consider an explicitly established execution boundary:
-
-```ts
-await AmbitenContext.run(
-  {
-    tenantId: "tenant-a",
-    requestId: "req-123"
-  },
-
-  async () => {
-    return UserModel.find({});
-  }
-);
-```
-
-The model call remains:
-
-```ts
-UserModel.find({});
-```
-
-but the active execution contains:
-
-```ts
-{
-  tenantId: "tenant-a",
-  requestId: "req-123"
-}
-```
-
-The model does not need to rediscover where that tenant identity came from.
-
-It simply participates in the active runtime.
-
-Conceptually:
-
-```text
-External Input
-      ↓
-TenantResolver / Explicit Context
-      ↓
-AmbitenContext
-tenantId = tenant-a
-      ↓
-AmbitenModel
-```
-
-This is one of Ambiten's central architectural principles:
-
-> **Static model definition. Dynamic runtime execution.**
-
-## Effective Context Resolution
-
-`AmbitenModel` does not simply copy the active `AmbitenContext`.
-
-It resolves an **effective operation context**.
-
-The general precedence model is:
-
-```text
-explicit operation context
-        ↓
-active AmbitenContext
-        ↓
-model defaults
-```
-
-Conceptually:
-
-```text
-Operation Starts
-      ↓
-explicit values
-      ↓
-active execution state
-      ↓
-model defaults
-      ↓
-Effective Context
-```
-
-Where the public API permits an explicit operation override, that value takes precedence over the corresponding active context or model default.
-
-This makes model execution predictable while still allowing controlled operation-level customization.
-
-## Why Effective Context Matters
-
-A model may be structurally configured with:
-
-```text
-default collection
-default database behavior
-model-specific metadata
-```
-
-while the active execution contributes:
+`AmbitenContext` may carry execution-scoped values such as:
 
 ```text
 tenantId
 requestId
-transaction session
+dbName
+collectionName
+session
+logger / debug metadata
+custom runtime metadata
 ```
 
-and an individual operation may provide a supported override.
-
-Context binding combines those sources into one effective state for that operation.
-
-The model definition itself does not need to mutate.
-
-```text
-Shared Model Definition
-        │
-        ├── Request A → Effective Context A
-        │
-        ├── Request B → Effective Context B
-        │
-        └── Worker C  → Effective Context C
-```
-
-This allows one model definition to serve many isolated executions.
-
-## Tenant Binding
-
-Tenant binding begins before the model operation.
-
-For adapter-managed requests:
-
-```text
-Request
-   ↓
-TenantResolver
-   ↓
-tenantId
-   ↓
-AmbitenContext
-```
+Values may originate from an adapter, a trusted resolver, explicit execution setup, or supported transaction helpers. Not every boundary must contain every field, and not every field is necessarily meaningful for each operation.
 
 For example:
 
-```http
-x-tenant-id: tenant-a
-```
-
-may resolve to:
-
 ```ts
-AmbitenContext.get().tenantId;
-// "tenant-a"
+const { tenantId, requestId } = AmbitenContext.get();
 ```
 
-The model then consumes that active identity as part of effective context resolution.
+These values identify the current execution state. They do not themselves provide a MongoDB connection, prove access rights, or determine the physical tenant topology.
+
+## Effective ModelContext Resolution
+
+`AmbitenModel` does not merely copy `AmbitenContext`. It resolves the **effective `ModelContext`** applicable to a particular operation.
+
+The general precedence model is:
 
 ```text
-AmbitenContext
-tenantId = tenant-a
-      ↓
-AmbitenModel
-      ↓
-Effective Context
-tenantId = tenant-a
+Explicit operation context (where supported)
+                    ↓
+Active AmbitenContext
+                    ↓
+Model defaults
+                    ↓
+Effective ModelContext
 ```
 
-The model does not own the original tenant-resolution mechanism.
+Higher-precedence values take priority **only for fields that the public operation contract allows to be overridden**. The diagram describes how permitted inputs are combined; it is not a blanket authorization rule.
+
+For example, a model may define a logical `users` collection while the current execution provides `tenantId` and a transaction session. A supported operation-specific value may supplement that context. The resolved state then informs middleware, provider resolution, and persistence.
+
+```text
+Shared UserModel
+     ├── Request A → ModelContext A → permitted tenant A target
+     ├── Request B → ModelContext B → permitted tenant B target
+     └── Worker C  → ModelContext C → permitted worker target
+```
+
+The model's structural definition does not mutate as these operations run.
+
+## Precedence Does Not Override Isolation
+
+Context precedence and access control answer **different questions**:
+
+- **Precedence:** Which supported value should an operation use when multiple values are present?
+- **Authorization and isolation:** Is the resulting tenant, database, collection, or related target permitted for this operation?
+
+An explicit `tenantId`, `dbName`, or `collectionName` must not be treated as an unrestricted selector. A valid-looking context value cannot bypass protected namespace rules, and relationship metadata cannot authorize a cross-tenant read by itself.
+
+```text
+Explicit / Ambient / Default Values
+                 ↓
+       Effective ModelContext
+                 ↓
+       Runtime Boundary Checks
+          ┌──────┴──────┐
+      Permitted       Rejected
+          ↓              ↓
+    Resolve target    Propagate error
+```
+
+Rejected operations should not silently fall back to another tenant or persistence target. For the wider contract, see [Execution Guarantees](/architecture/execution-guarantees).
 
 ## Tenant Identity vs Tenant Infrastructure
 
-Context binding carries tenant **identity**.
-
-It does not itself represent the tenant's MongoDB infrastructure.
-
-This distinction is fundamental.
+Tenant identity is established upstream of model execution:
 
 ```text
-TenantResolver
-→ Who is this execution for?
-
-AmbitenContext
-→ Which tenant belongs to this execution?
-
-AmbitenModel
-→ What effective context applies to this operation?
-
-MultiTenantManager
-→ What infrastructure belongs to that tenant?
+Trusted TenantResolver / Explicit Authorized Boundary
+                        ↓
+                 AmbitenContext
+                  tenantId
+                        ↓
+                   AmbitenModel
+                        ↓
+               Effective ModelContext
+                        ↓
+           Provider / MultiTenantManager
+                        ↓
+              Permitted Tenant Resources
 ```
 
-A bound context may contain:
+`AmbitenContext` may contain `tenantId: "tenant-a"` without containing the tenant's URI, `MongoClient`, database handle, or connection state. Those belong to runtime infrastructure.
+
+The responsibilities are distinct:
 
 ```text
-tenantId = tenant-a
+TenantResolver       → identifies a tenant for an execution
+AmbitenContext       → carries that identity
+AmbitenModel         → coordinates the model operation
+Runtime enforcement  → guards permitted access
+MultiTenantManager   → owns tenant resources
+Provider             → resolves the permitted persistence binding
 ```
 
-without containing:
+The exact MongoDB topology is a configuration decision, not something implied by a tenant ID alone.
 
-```text
-MongoDB URI
-MongoClient
-database handle
-connection state
-```
+## Dynamic Tenants and Lazy Infrastructure
 
-Those resources remain infrastructure concerns.
-
-## Tenant-Aware Infrastructure Resolution
-
-Once a model operation requires persistence, the effective tenant identity can be translated into infrastructure.
-
-Conceptually:
-
-```text
-AmbitenModel
-      ↓
-Effective Context
-tenantId = tenant-a
-      ↓
-MultiTenantManager
-      ↓
-TenantConfig
-      ↓
-Tenant MongoClient
-      ↓
-Tenant Database
-```
-
-This allows tenant-aware execution without forcing controllers or services to select databases manually.
-
-## Dynamic Tenant Binding
-
-Context binding does not require every tenant to be registered during application startup.
-
-For example, the active context may contain:
-
-```text
-tenantId = tenant5
-```
-
-while `tenant5` is not currently registered.
-
-Infrastructure resolution can then follow:
-
-```text
-tenant5
-   ↓
-MultiTenantManager.resolveTenant()
-   ↓
-not registered
-   ↓
-TenantConfigResolver
-   ↓
-external lookup
-   ↓
-register tenant5
-   ↓
-getClient()
-```
-
-The original model call remains unchanged:
+A model operation can use the same API for a tenant registered during startup or one discovered through a configured runtime resolver:
 
 ```ts
 await UserModel.find({});
 ```
 
-Context binding identifies **which tenant belongs to the operation**.
-
-Dynamic tenant resolution determines **how that tenant's infrastructure becomes available**.
-
-## Provider-Driven Infrastructure Resolution
-
-Providers remain part of the infrastructure-resolution model.
-
-At execution time, a provider may consume effective operation context and resolve resources such as:
+If dynamic discovery is enabled, infrastructure resolution may consult `TenantConfigResolver` and register a permitted tenant with `MultiTenantManager`. If lazy activation is configured, a registered tenant's client may connect only when persistence requires it.
 
 ```text
-database
-collection
-client
-session
-runtime overrides
-```
-
-Conceptually:
-
-```ts
-const db =
-  await provider.db(ctx);
-```
-
-For tenant-aware operations, provider resolution may cooperate with `MultiTenantManager`.
-
-```text
-Effective Context
-      ↓
-Provider
-      ↓
+Effective tenant identity
+           ↓
 MultiTenantManager
-      ↓
-Tenant Infrastructure
+     ├── registered tenant → resolve client
+     └── unknown tenant → configured resolver (if allowed)
+                            ↓
+                       register / resolve client
+           ↓
+Permitted tenant database
 ```
 
-The provider therefore consumes context.
+Neither dynamic discovery nor lazy connection means arbitrary tenant IDs are accepted. Tenant registration, resource activation, and authorization remain separate concerns.
 
-It does not determine the original tenant identity of the request.
+## Provider and AmbitenClient Binding
 
-## AmbitenClient Relationship
-
-`AmbitenClient` participates after the required runtime infrastructure has been resolved.
-
-Conceptually:
-
-```text
-Effective Context
-      ↓
-Infrastructure Resolution
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-By this stage, the runtime should already understand the relevant:
-
-```text
-client
-database
-collection
-session
-operation options
-```
-
-`AmbitenClient` provides the MongoDB-facing bridge.
-
-It should not be confused with request tenant resolution or tenant registry ownership.
-
-## Transaction Binding
-
-Transaction continuity depends on the same context-binding mechanism.
-
-For example:
+A provider may consume the effective operation context to resolve a permitted database, collection, client, and applicable transaction session. Conceptually:
 
 ```ts
-await AmbitenContext.withTransaction(
-  async () => {
-    await UserModel.create(
-      data
-    );
-
-    await AuditLogModel.create(
-      log
-    );
-  }
-);
+const db = await provider.db(ctx);
 ```
 
-The active transaction session becomes part of the runtime execution state.
+This is an illustration of the provider relationship, not a requirement that every provider expose an identical public call signature. The provider does not discover the request's tenant identity or independently grant access to another tenant.
 
-Conceptually:
+`AmbitenClient` bridges the resolved execution to MongoDB. Its direct static and instance APIs can also be useful without a schema-bound model. Depending on the supported API, direct workflows may use explicit `ModelContext`, ambient context-aware helpers, or scoped clients.
 
 ```text
-Transaction Boundary
-      ↓
-session S1
-      ↓
-AmbitenContext
-      ↓
-UserModel
-      ↓
-session S1
-      ↓
-AuditLogModel
-      ↓
-session S1
+Model path:  AmbitenContext → AmbitenModel → Provider → AmbitenClient
+Direct path: AmbitenContext / Explicit Scope → AmbitenClient
 ```
 
-Participating Ambiten operations can resolve that session without manually passing it through service APIs.
+Direct client access does **not** automatically gain the schema validation and middleware behavior of `AmbitenModel`. It must still follow the applicable context and access contracts.
 
-## Transaction Ownership
+## Scoped Providers and Explicit Tenant Binding
 
-Context binding makes the transaction session available to participating operations.
+A supported scoped-client helper may intentionally bind infrastructure to a known tenant outside an adapter-managed request:
 
-It does not make each model operation responsible for transaction completion.
-
-The surrounding transaction boundary owns:
-
-```text
-commit
-rollback
-session lifecycle
+```ts
+const tenantProvider = client.withTenant("tenant-a");
 ```
 
-For example:
+When used as a model provider, that binding represents an intentional infrastructure configuration. It is **not the same as discovering the tenant of each incoming request**, and calling a scoping helper should not be interpreted as an authorization bypass.
+
+Use explicitly scoped providers when the application deliberately wants that binding. For ordinary multi-tenant request execution, prefer the established `AmbitenContext` and `MultiTenantManager` path.
+
+## Transaction Session Binding
+
+Participating model operations can obtain the active transaction session through effective context rather than manually passing it through services:
 
 ```text
 withTransaction()
-      ↓
-Model A
-      ↓
-Model B
-      ↓
-callback resolves
-      ↓
-commit
+       ↓
+Active session S1 in context
+       ├── UserModel operation → session S1
+       └── AuditModel operation → session S1
+       ↓
+Transaction boundary completes
 ```
 
-or:
+The transaction boundary owns commit, abort, and session lifecycle. An individual model operation does not independently commit the surrounding transaction.
 
-```text
-withTransaction()
-      ↓
-Model A
-      ↓
-Model B fails
-      ↓
-callback rejects
-      ↓
-rollback
-```
+Session continuity is subject to MongoDB's transaction and client compatibility constraints. **Context binding does not create a distributed transaction across unrelated MongoDB clients, tenant deployments, or external services.** Nor does it make every independently resolved persistence target participate in the same transaction.
 
-This keeps transaction participation separate from transaction ownership.
+A configured adapter may establish the transaction boundary, or application code may establish it explicitly. The model consumes the supported active session regardless of how the boundary was created.
 
-## Adapter-Managed Transaction Binding
+## Middleware and Schema Binding
 
-Adapters may establish request-wide transaction-aware execution when configured.
-
-Conceptually:
-
-```text
-Request
-   ↓
-Adapter
-   ↓
-AmbitenContext
-   ↓
-Transaction Boundary
-   ↓
-Application
-   ↓
-Model Operations
-```
-
-From the model's perspective, the source of the transaction does not matter.
-
-It consumes the active transaction state available through effective context.
-
-## Request Metadata Binding
-
-Context binding is not limited to persistence routing.
-
-The active execution may also carry:
-
-```text
-requestId
-debug metadata
-logger metadata
-custom execution metadata
-```
-
-For example:
-
-```ts
-const {
-  tenantId,
-  requestId
-} = AmbitenContext.get();
-```
-
-can provide runtime correlation information without requiring those values to appear in every service method signature.
-
-This allows application services to remain focused on application data rather than execution plumbing.
-
-## Observability Context
-
-Runtime instrumentation can consume the same execution context used by model operations.
-
-Conceptually:
+Model middleware and schema behavior can observe the effective execution state for the operation they surround:
 
 ```text
 AmbitenContext
-      ├── tenantId
-      ├── requestId
-      ├── database
-      ├── collection
-      └── metadata
+       ↓
+Effective ModelContext
+       ↓
+Schema / before middleware
+       ↓
+Permitted model operation
+       ↓
+After middleware / result handling
+```
+
+Depending on configuration, this supports validation, normalization, lifecycle behavior, auditing, logging, instrumentation, and result shaping. Middleware does not replace mandatory tenant and namespace checks, and access checks should not rely solely on application-defined hooks.
+
+## Context Binding During Relationship Resolution
+
+Ambiten v1.3.0 separates **relationship declaration** from **relationship resolution**:
+
+- `AmbitenSchema` declares relationships through `Relationship<T>` and their intended scope.
+- `ObjectId` identifies a document without independently naming another tenant.
+- `TenantReference<T>` describes a tenant-qualified target; helpers such as `createTenantRef()` and `isTenantRef()` work with these values.
+- `AmbitenModel` participates in explicit `populateOne()` and `populateMany()` resolution rather than automatically joining related data on ordinary reads.
+
+Context binding matters because each explicit relationship operation must determine its target **without unintentionally replacing the caller's execution identity**.
+
+```text
+Calling execution: tenant-a
+           ↓
+Explicit populateOne() / populateMany()
+           ↓
+Declared scope + effective ModelContext
+           ↓
+Target authorization and isolation checks
+           ↓
+Permitted same-tenant or temporary cross-tenant read
+           ↓
+Return result under calling execution: tenant-a
+```
+
+A relationship declared `cross-tenant` describes intent, **not permission**. Where supported, a cross-tenant read requires the applicable authorization before the target's infrastructure is accessed. Both successful and failed resolution must preserve the surrounding caller context rather than leaving later operations pointed at the related tenant.
+
+A temporary, authorized relationship resolution is not permission to mutate a shared model's tenant state or change the entire request's active tenant permanently. See [Explicit Relationship Resolution](/models/ambiten-model#explicit-relationship-resolution) and [Relationship Isolation and Context Restoration](/models/ambiten-model#relationship-isolation-and-context-restoration).
+
+## Aggregation and Bound Namespaces
+
+The operation's bound namespace continues to matter for MongoDB aggregation. Ordinary permitted aggregation can execute within its tenant-local namespace; aggregation must not be treated as an alternative way to escape isolation rules.
+
+Under the strict isolation contract described in the current architecture, unsupported namespace-crossing stages such as `$lookup` and `$unionWith` are rejected rather than enabling direct cross-tenant joins. Where an application needs information from multiple authorized tenant scopes, resolve each permitted scope through the supported runtime path and combine authorized results at the application layer.
+
+See [Aggregation and Namespace Boundaries](/models/ambiten-model#aggregation-and-namespace-boundaries).
+
+## Request Metadata, Logging, and Instrumentation
+
+Context binding also carries correlation metadata that does not directly select persistence targets:
+
+```text
+AmbitenContext
+  ├── tenantId
+  ├── requestId
+  ├── debug / logger metadata
+  └── custom metadata
             ↓
-       instrumentation
+  Model middleware / instrumentation / logging
 ```
 
-This makes context-aware logging and telemetry possible across different execution environments.
+This allows telemetry and application logs to correlate work across supported asynchronous execution without adding the same parameters to every business-service interface. Log delivery, monitoring retention, and external telemetry guarantees belong to the corresponding backend contracts.
 
-The runtime provides the metadata required for correlation.
+## Concurrent Execution Isolation
 
-Delivery guarantees of a specific logging or telemetry backend remain part of that backend's own contract.
-
-## Middleware Binding
-
-Middleware executes as part of the same model operation and can therefore observe its effective execution state.
-
-Conceptually:
+A single model definition can serve concurrent operations with different context values:
 
 ```text
-Effective Context
-      ↓
-before middleware
-      ↓
-persistence operation
-      ↓
-after middleware
+Request A                         Request B
+  tenant-a                          tenant-b
+     ↓                                 ↓
+  UserModel                        UserModel
+     ↓                                 ↓
+  ModelContext A                   ModelContext B
+     ↓                                 ↓
+  permitted target A               permitted target B
 ```
 
-This allows policies such as:
+The shared model definition stays stable; the execution state remains scoped. Avoid storing current tenant, session, or request metadata as mutable process-global variables or instance fields on a shared model.
 
-```text
-validation
-auditing
-normalization
-soft-delete behavior
-logging
-instrumentation
-access shaping
-```
+Supported async context propagation is essential, but it should not be described as a blanket guarantee for arbitrary user-created asynchronous work outside the established execution boundary.
 
-to operate consistently without requiring framework-specific context propagation.
+## Common Anti-Patterns
 
-## Adapter-Managed Binding
+### Passing Infrastructure Through Every Service
 
-For supported frameworks, the adapter establishes the execution boundary before downstream application logic runs.
-
-```text
-Framework
-      ↓
-Adapter
-      ↓
-Adapter Runtime
-      ↓
-AmbitenContext
-      ↓
-Application
-      ↓
-AmbitenModel
-```
-
-This allows the same model to execute behind:
-
-```text
-Express
-Fastify
-NestJS
-GraphQL
-AWS Lambda
-```
-
-without requiring framework-specific model behavior.
-
-Adapters therefore provide runtime ingress.
-
-They do not change the model contract.
-
-## Explicit Binding Outside Requests
-
-Not every execution begins inside a framework adapter.
-
-Background work can establish context explicitly:
+Avoid requiring every service to accept `tenantId`, `dbName`, `session`, and `requestId` **solely** to forward them to a model. Inside a valid runtime boundary, prefer ordinary operations:
 
 ```ts
-await AmbitenContext.run(
-  {
-    tenantId: "tenant-a",
-    requestId: "job-42"
-  },
-
-  async () => {
-    await UserModel.updateMany(
-      {},
-      {
-        $set: {
-          processed: true
-        }
-      }
-    );
-  }
-);
+await UserModel.create(data);
 ```
 
-This pattern is appropriate for:
+Pass explicit operation context only when its public contract allows an intentional override or a particular API requires it.
 
-```text
-queue consumers
-scheduled jobs
-maintenance workflows
-workers
-internal tooling
-```
+### Treating Context Fields as Authorization
 
-The model remains unchanged.
+Avoid interpreting a supplied tenant ID, database name, or collection name as permission to access arbitrary infrastructure. Resolve the appropriate trusted identity upstream and enforce access rules at the runtime boundary.
 
-Only the execution boundary is established differently.
+### Changing Shared Model State Per Request
 
-## Scoped Providers
+Do not store request-specific tenant or transaction state on shared model instances or singletons. Concurrent requests should resolve separate effective contexts.
 
-Where scoped providers such as `withTenant(...)` are used, infrastructure can also be intentionally bound outside an adapter-managed request flow.
+### Assuming Relationship Metadata Automatically Joins Data
 
-For example:
+Relationship declarations do not automatically populate references, perform cross-tenant joins, or authorize another namespace. Use explicit, supported resolution and preserve the caller context.
 
-```ts
-const tenantProvider =
-  client.withTenant(
-    "tenant-a"
-  );
+### Assuming Transactions Span Unrelated Clients
 
-const UserModel =
-  new AmbitenModel({
-    collectionName:
-      "users",
+An active session is not automatically valid for every tenant client or external service. Follow the supported transaction contract and fail when a requested operation cannot safely participate.
 
-    schema:
-      userSchema,
+## What Context Binding Does Not Guarantee
 
-    provider:
-      tenantProvider
-  });
-```
+Context binding does **not** mean:
 
-This represents an explicitly scoped infrastructure configuration.
+- that tenant discovery is equivalent to tenant authorization;
+- that an explicit operation override can bypass isolation;
+- that a tenant identity determines a fixed physical database topology;
+- that every operation shares one provider or connection;
+- that a cross-tenant `TenantReference<T>` grants access;
+- that relationship declarations trigger implicit population;
+- that the current transaction spans unrelated clients or services;
+- that external middleware, logging, or network effects are universally deterministic.
 
-It is useful when an application deliberately wants a model/provider relationship bound to a known tenant or execution environment.
-
-It should not be confused with request tenant resolution.
-
-For ordinary request-aware multi-tenant execution, `AmbitenContext` and `MultiTenantManager` remain the primary runtime path.
-
-## Context Binding Across Concurrent Executions
-
-The same model definition can participate in multiple concurrent runtime boundaries.
-
-```text
-Request A
-tenantId = tenantA
-      ↓
-UserModel
-      ↓
-Effective Context A
-
-
-Request B
-tenantId = tenantB
-      ↓
-UserModel
-      ↓
-Effective Context B
-```
-
-The model definition is shared.
-
-The execution context is not.
-
-This is one of the key properties that allows Ambiten to support multi-tenant concurrency without storing request-specific state directly on shared model instances.
-
-## What Context Binding Prevents
-
-A well-defined binding model reduces several common architectural failure modes.
-
-### Manual Tenant Propagation
-
-Avoid:
-
-```ts
-service.execute(
-  tenantId,
-  data
-);
-```
-
-solely because the persistence layer needs tenant identity.
-
-### Manual Session Propagation
-
-Avoid:
-
-```ts
-service.execute(
-  session,
-  data
-);
-```
-
-solely because nested model operations need the active transaction.
-
-### Framework Request Propagation
-
-Avoid passing:
-
-```text
-Express Request
-Fastify Request
-NestJS ExecutionContext
-GraphQL Context
-Lambda Event
-```
-
-through application layers just so a model can determine runtime infrastructure.
-
-### Shared Mutable Execution State
-
-Avoid storing request-specific values in process-global or singleton mutable state.
-
-Context binding gives those values an execution-scoped home.
-
-## What Context Binding Does Not Mean
-
-Context binding does not mean every value in the runtime is immutable.
-
-Supported operation-level context may override lower-precedence context or model defaults where the public API permits it.
-
-Context binding also does not mean:
-
-```text
-tenant resolution = authorization
-```
-
-or:
-
-```text
-tenant identity = physical database topology
-```
-
-Those are separate concerns.
-
-The runtime binds execution identity.
-
-Infrastructure resolution interprets that identity according to configured rules.
-
-## Design Guidance
-
-Context-driven model execution should remain the default pattern.
-
-Prefer:
-
-```ts
-await UserModel.create(
-  data
-);
-```
-
-inside a valid execution boundary.
-
-Avoid manually attaching runtime infrastructure to every model call merely because the runtime is already able to resolve it.
-
-For example, do not routinely write:
-
-```ts
-await UserModel.create(
-  data,
-  {
-    tenantId,
-    session,
-    dbName
-  }
-);
-```
-
-when those values already belong to the active execution.
-
-Explicit operation context should be used when the operation intentionally needs to override the normal runtime resolution rules.
-
-## Models Should Remain Framework-Independent
-
-An `AmbitenModel` should not need to know whether execution originated from:
-
-```text
-Express
-Fastify
-NestJS
-GraphQL
-Lambda
-worker
-```
-
-The host environment establishes the boundary.
-
-The context carries execution state.
-
-The model resolves the effective operation context.
-
-Infrastructure layers determine where persistence occurs.
-
-This separation allows model behavior to remain stable across execution environments.
+It means the runtime provides a well-defined way for supported operations to consume execution-specific state and resolve permitted infrastructure without mutating shared definitions.
 
 ## Runtime Relationship
 
@@ -1024,98 +456,54 @@ This separation allows model behavior to remain stable across execution environm
     "Execution Boundary",
     "AmbitenContext",
     "AmbitenModel",
+    "Boundary Enforcement",
     "Infrastructure Resolution",
     "MongoDB"
   ]'
 />
 
-The full relationship is:
+The abbreviated model path is:
 
 ```text
 Execution Boundary
-      ↓
+       ↓
 AmbitenContext
-      ↓
-AmbitenModel
-      ↓
-Effective Context
-      ↓
+       ↓
+AmbitenModel → Effective ModelContext
+       ↓
+Runtime Boundary Enforcement
+       ↓
 Provider / MultiTenantManager
-      ↓
+       ↓
 AmbitenClient
-      ↓
+       ↓
 MongoDB
 ```
 
-The model consumes execution state.
+Direct `AmbitenClient` workflows have their own supported binding path and are not required to instantiate a model.
 
-The infrastructure layer interprets it.
-
-MongoDB performs persistence.
-
-## Mental Model
-
-A useful way to think about context binding is:
+## Recommended Mental Model
 
 ```text
-The boundary establishes state.
-
-The context carries state.
-
-The model resolves effective state.
-
-Infrastructure interprets state.
-
-The client reaches MongoDB.
+Boundary       → establishes trusted execution state
+AmbitenContext → carries ambient state
+AmbitenModel   → resolves effective ModelContext for a model operation
+Enforcement    → checks the permitted scope and target
+Infrastructure → supplies permitted persistence resources
+AmbitenClient  → executes MongoDB-facing operations
 ```
 
-Or, more compactly:
-
-```text
-Context defines execution.
-
-Model binds execution to an operation.
-
-Infrastructure determines where it runs.
-```
+> **Context carries execution. Model binds context to an operation. Runtime rules protect the boundary. Infrastructure determines where a permitted operation runs.**
 
 ## Summary
 
-Context binding is the mechanism that connects Ambiten's execution context to model operations without forcing runtime infrastructure through application APIs.
+Context binding keeps application APIs focused on application behavior while allowing model operations to consume tenant identity, request metadata, transaction sessions, and permitted overrides from an established execution boundary.
 
-It allows model execution to:
+An effective `ModelContext` describes the operation's runtime inputs. It does **not** bypass authorization or namespace isolation. Providers and `MultiTenantManager` resolve permitted infrastructure, while explicit relationship operations may resolve an authorized target without replacing the caller's ambient context.
 
-- consume tenant identity from the active execution,
-- preserve request metadata across supported async execution,
-- participate in active transaction sessions,
-- combine explicit operation context with runtime state and model defaults,
-- resolve tenant infrastructure through `MultiTenantManager`,
-- resolve database, collection, client, and session resources through runtime infrastructure,
-- remain independent from the host framework.
+The same principle supports direct `AmbitenClient` usage where the public client API provides explicit or context-aware bindings.
 
-The complete binding path is:
-
-```text
-Execution Boundary
-      ↓
-AmbitenContext
-      ↓
-AmbitenModel
-      ↓
-Effective Context
-      ↓
-Infrastructure Resolution
-      ↓
-AmbitenClient
-      ↓
-MongoDB
-```
-
-The model remains structurally stable.
-
-The context and infrastructure surrounding each operation can change dynamically.
-
-> **Static model definition. Dynamic runtime execution.**
+> **Static model definition. Dynamic runtime execution. Enforced scope boundaries.**
 
 ## See Also
 
@@ -1124,6 +512,7 @@ The context and infrastructure surrounding each operation can change dynamically
 - [Provider Contract](/models/provider-contract)
 - [Context](/core/context)
 - [Transactions](/core/transactions)
+- [Middleware](/core/middleware)
 - [Runtime Execution Flow](/architecture/runtime-execution-flow)
 - [Execution Guarantees](/architecture/execution-guarantees)
 - [Multi-Tenancy Overview](/multi-tenancy/overview)

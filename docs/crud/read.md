@@ -1,545 +1,342 @@
+---
+title: Read
+description: Read schema-bound documents through AmbitenModel using effective ModelContext, configurable lifecycle visibility, tenant-aware infrastructure, transactions, and explicit relationship resolution.
+---
+
 # Read
 
-Read operations retrieve documents through the Ambiten model layer.
+Read operations retrieve documents through `AmbitenModel` without requiring application services to manually forward database, tenant, and transaction resources through every call.
 
-Although reads often look like straightforward database lookups, they can still participate in the runtime. Queries can be shaped by middleware, inherit execution state, participate in tenant-aware infrastructure resolution, observe soft-delete controls, reuse active transaction sessions, and expose structured information to instrumentation where those capabilities are configured.
+An ordinary `find()` or `findOne()` call can participate in effective `ModelContext` resolution, configured query middleware, soft-delete visibility, tenant-aware infrastructure, compatible transaction sessions, and instrumentation.
 
-This keeps the API surface simple while allowing read behavior to remain aligned with the surrounding runtime.
+> **The model coordinates the query. Runtime boundaries constrain its scope. MongoDB retrieves the permitted documents.**
 
-## What read means in Ambiten
+## Read operations at a glance
 
-In Ambiten, a model read participates in the same execution model as other model operations.
+| Operation or mechanism | Purpose | Important distinction |
+| --- | --- | --- |
+| `find()` | Retrieve matching documents | A broad filter may be expensive; results remain scoped to the permitted target |
+| `findOne()` | Retrieve one matching document | A missing match must be handled by the caller according to the method's return contract |
+| `withDeleted` / `onlyDeleted` | Control visibility under configured soft-delete behavior | Visibility controls do not grant tenant or application access |
+| `populateOne()` / `populateMany()` | Explicitly resolve declared relationships where supported | Not automatic joins and not an authorization bypass |
+| `AmbitenContext.withTransaction()` | Reuse a compatible transaction session | The enclosing transaction boundary manages completion |
 
-```text
-Application
-      ↓
-AmbitenModel Read Operation
-      ↓
-AmbitenModel.mergeCtx()
-      ↓
-Effective ModelContext
-      ↓
-Schema / Middleware
-      ↓
-Collection Resolution
-      ↓
-DbProvider / AmbitenClient
-      ↓
-MongoDB
-```
+The method and flag names here are retained from the existing Read documentation and relationship architecture. Verify exact overloads, middleware payloads, and return types against the installed `@ambiten/core` version before publishing copy-ready API examples.
 
-The model can inherit execution state from `AmbitenContext`, merge it with explicit operation context and model defaults, and use the resulting Effective `ModelContext` throughout the operation.
+## Finding documents
 
-```text
-explicit operation ModelContext
-        ↓
-active AmbitenContext
-        ↓
-model defaults
-        ↓
-Effective ModelContext
-```
-
-This allows the same read API to participate in adapters, workers, scripts, transactions, and tenant-aware infrastructure without requiring every caller to manually coordinate database resources.
-
-## Finding multiple documents
-
-Use `find()` to retrieve multiple matching documents:
+Use `find()` for multiple matching documents:
 
 ```ts
-const users =
-  await UserModel.find({});
+const users = await UserModel.find({
+  active: true
+});
 ```
 
-This is the standard path for list-style queries, filtered datasets, dashboards, and application reads that expect multiple results.
+A broad `find({})` may be appropriate for a small dataset or a controlled administrative workflow, but ordinary application reads should use meaningful filters and suitable pagination when necessary.
 
-More selective filters should be preferred when the application does not actually need the full collection.
-
-## Finding a single document
-
-Use `findOne()` when the query should resolve to one matching document:
+Use `findOne()` when the workflow requires one matching document:
 
 ```ts
-const user =
-  await UserModel.findOne({
-    email: "alice@example.com"
-  });
+const user = await UserModel.findOne({
+  email: "alice@example.com"
+});
 ```
 
-This pattern is useful for identifier lookups, unique-field queries, and workflows where only one matching result is required.
+A result depends on the selected method, model typing, projection, and supported post-operation processing. Do not assume that every read returns a fully hydrated, normalized document or that a missing `findOne()` match produces a document.
 
 ## Typical execution flow
 
 <ReadOperationFlow />
 
-Read behavior can be shaped before the query reaches MongoDB.
+The flow describes the **conceptual responsibilities**, not a promise of one universal internal callback order:
 
 ```text
-AmbitenContext
+Application query
       ↓
-AmbitenModel.mergeCtx()
+AmbitenModel read operation
       ↓
 Effective ModelContext
       ↓
-Read Middleware
+Configured query middleware / lifecycle rules
       ↓
-Collection Resolution
+Applicable read and namespace constraints
       ↓
-Provider Resolution
+Model collection + provider / tenant infrastructure
       ↓
-MongoDB Query
+MongoDB query (compatible session, when present)
       ↓
-Post-Operation Behavior
+Supported result processing / instrumentation
+      ↓
+Method-specific output
 ```
 
-The model owns the collection boundary.
+A key requirement is that **the final query and resolved target**, including permitted changes made by pre-hooks, remain within the applicable execution boundary.
 
-The provider path resolves the database, MongoDB client, and active session needed by the operation.
+## Effective ModelContext
 
-## Runtime behavior
-
-In a configured read flow:
-
-- middleware can inspect or modify the filter
-- execution state can contribute tenant, database, request, and session information
-- soft-delete controls can affect which records are eligible for retrieval
-- the model resolves its collection
-- the provider resolves the MongoDB infrastructure used by the query
-- post-operation behavior can observe or transform the result where configured
-
-This keeps read behavior aligned with the same runtime model used by other Ambiten model operations.
-
-## Returned results
-
-A read result may look like:
-
-```json
-{
-  "_id": "64f...",
-  "name": "Alice"
-}
-```
-
-The exact result shape depends on the document type, schema behavior, projection, query method, and any configured post-operation processing.
-
-Ambiten should not be understood as forcing every read into one universal result shape.
-
-Instead, the model runtime provides a consistent execution path around the query.
-
-## Context-aware reads
-
-Read operations can receive explicit persistence-facing context when a particular operation needs it:
-
-```ts
-await UserModel.find(
-  {
-    active: true
-  },
-  {
-    tenantId: "tenant-a"
-  }
-);
-```
-
-The Effective `ModelContext` follows the normal precedence:
+`AmbitenModel` resolves the persistence-facing state from the supported sources described in [Context Binding](/models/context-binding):
 
 ```text
-explicit operation ModelContext
-        ↓
-active AmbitenContext
-        ↓
-model defaults
-        ↓
+Supported explicit operation context
+               ↓
+Active AmbitenContext
+               ↓
+Model defaults
+               ↓
 Effective ModelContext
 ```
 
-Explicit operation context can be useful for:
+This describes **value precedence, not access permission**. A caller cannot obtain access to another tenant merely by supplying a different `tenantId`, `dbName`, or `collectionName`.
 
-```text
-workers
-maintenance jobs
-scripts
-administrative tooling
-controlled infrastructure workflows
-```
-
-In adapter-managed application flows, explicit overrides usually do not need to be supplied when the required execution state has already been established through `AmbitenContext`.
-
-## Middleware around reads
-
-Read middleware can centralize persistence-level query behavior.
-
-For example:
-
-```ts
-userSchema.pre(
-  "find",
-  async (ctx) => {
-    ctx.filter = {
-      ...(ctx.filter || {}),
-      active: true
-    };
-  }
-);
-```
-
-Middleware can be useful for concerns such as:
-
-```text
-default filters
-soft-delete behavior
-query normalization
-persistence-level policy
-instrumentation hooks
-```
-
-This keeps reusable query behavior close to the persistence boundary rather than duplicating it throughout application services and controllers.
-
-Middleware should not be treated as a replacement for application authentication or authorization.
-
-A query filter may contribute to data access policy, but authorization still depends on the surrounding security model.
-
-## Soft-delete behavior
-
-When soft-delete behavior is configured, read operations can exclude deleted records by default.
-
-For example:
-
-```ts
-await UserModel.find({});
-```
-
-may return only active records when the model's lifecycle policy applies an appropriate deleted-state filter.
-
-The operation context also supports explicit lifecycle controls.
-
-Include deleted records:
-
-```ts
-await UserModel.find(
-  {},
-  {
-    withDeleted: true
-  }
-);
-```
-
-Return only deleted records:
-
-```ts
-await UserModel.find(
-  {},
-  {
-    onlyDeleted: true
-  }
-);
-```
-
-Conceptually:
-
-```text
-ModelContext
-      ↓
-withDeleted /
-onlyDeleted
-      ↓
-Read Lifecycle Behavior
-      ↓
-MongoDB Query
-```
-
-These controls keep lifecycle behavior centralized without requiring every application query to manually reconstruct the same deleted-state filter.
-
-The exact behavior still depends on the model and schema soft-delete configuration.
-
-## Transaction-aware reads
-
-Read operations can participate in an active Ambiten transaction when they execute through compatible transaction-aware infrastructure.
-
-```ts
-await AmbitenContext.withTransaction(
-  async () => {
-    const user =
-      await UserModel.findOne({
-        email:
-          "alice@example.com"
-      });
-
-    // other participating operations
-  }
-);
-```
-
-The session path is:
-
-```text
-Transaction Boundary
-      ↓
-AmbitenContext.session
-      ↓
-AmbitenModel.mergeCtx()
-      ↓
-ModelContext.session
-      ↓
-Read Operation
-```
-
-This can be useful when a read must observe the same transactional state as other MongoDB operations in the surrounding workflow.
-
-The transaction boundary owns session lifecycle, commit, and rollback.
-
-The read operation participates in that boundary; it does not create or complete the transaction itself.
-
-## Multi-tenant query behavior
-
-When execution state contains tenant identity and tenant infrastructure has been configured, reads can participate in tenant-aware infrastructure resolution.
-
-```ts
-await UserModel.find({
-  active: true
-});
-```
-
-Conceptually:
-
-```text
-AmbitenContext.tenantId
-      ↓
-AmbitenModel.mergeCtx()
-      ↓
-ModelContext.tenantId
-      ↓
-Tenant Infrastructure
-      ↓
-Tenant MongoClient / Database
-      ↓
-Model Collection
-      ↓
-Read Operation
-```
-
-The application does not need to manually resolve and pass the tenant MongoDB client into every model query.
-
-The model still owns collection resolution.
-
-Tenant infrastructure determines which client and database resources are used for the execution.
-
-This does **not** mean that `find()` or `findOne()` authenticates the caller, authorizes tenant access, or independently guarantees tenant isolation.
-
-Those properties depend on the application's authentication, authorization, tenant-resolution strategy, storage topology, and infrastructure configuration.
-
-## Shared-collection tenant filtering
-
-Some multi-tenant architectures separate tenants by database.
-
-Others may store multiple tenants in a shared collection.
-
-When a shared-collection topology is used, tenant discrimination may also need to be represented in query filters or persistence middleware.
-
-For example:
-
-```text
-Shared Database
-      ↓
-Shared Collection
-      ↓
-Tenant Filter
-      ↓
-Read Result
-```
-
-That is a different isolation strategy from:
-
-```text
-Tenant Identity
-      ↓
-Tenant Database
-      ↓
-Model Collection
-```
-
-Ambiten's runtime can carry tenant identity through both approaches, but the application architecture determines where the actual data separation is enforced.
-
-## Query design considerations
-
-Ambiten coordinates runtime behavior, but MongoDB query performance still depends on sound query design.
-
-Useful principles include:
-
-```text
-use selective filters
-index frequently queried fields
-avoid unnecessary collection scans
-limit result shape where appropriate
-observe query cost
-keep middleware measurable
-```
-
-Broad reads can become expensive even when the runtime itself is functioning correctly.
-
-Lifecycle filters such as soft-delete predicates should also be considered when designing indexes because they may become part of frequently executed query shapes.
-
-For analytical or transformation-heavy workloads, aggregation may be more appropriate than forcing increasingly complex behavior into ordinary reads.
-
-## Common read patterns
-
-Simple list query:
-
-```ts
-const users =
-  await UserModel.find({});
-```
-
-Single-record lookup:
-
-```ts
-const user =
-  await UserModel.findOne({
-    email:
-      "alice@example.com"
-  });
-```
-
-Execution established explicitly:
+For work outside an adapter-managed request, establish a trusted execution boundary explicitly:
 
 ```ts
 await AmbitenContext.run(
-  {
-    tenantId: "tenant-a",
-    requestId: "read-001"
-  },
+  { tenantId: "tenant-a", requestId: "read-001" },
   async () => {
-    return UserModel.find({
-      active: true
-    });
+    return UserModel.find({ active: true });
   }
 );
 ```
 
-Include soft-deleted records:
+The example assumes the application already established that the executing principal may access `tenant-a`. Never treat an arbitrary user-supplied tenant identifier as authentication or authorization.
+
+Operation-level overrides are useful in controlled workflows **where the public method signature supports them**, but they must still satisfy the runtime isolation contract.
+
+## Middleware around reads
+
+Read middleware can prepare query filters and other persistence-level behavior, such as default constraints, normalization, lifecycle visibility, logging, and instrumentation.
+
+The existing documentation uses this pattern:
 
 ```ts
-await UserModel.find(
-  {},
-  {
-    withDeleted: true
-  }
-);
+userSchema.pre("find", async (ctx) => {
+  ctx.filter = {
+    $and: [
+      ctx.filter ?? {},
+      { active: true }
+    ]
+  };
+});
 ```
 
-Only soft-deleted records:
+This combines a caller filter with an additional predicate rather than replacing it. The example illustrates the hook style shown in the existing page; confirm the current hook event name and the `ctx.filter` mutation contract before adopting it.
 
-```ts
-await UserModel.find(
-  {},
-  {
-    onlyDeleted: true
-  }
-);
-```
+Configured soft-delete policies may instead use model-level hooks such as `beforeFind` and `beforeFindOne`; do not assume every middleware API or model operation shares one callback signature.
 
-Read inside a transaction:
+### Middleware is not the authorization boundary
 
-```ts
-await AmbitenContext.withTransaction(
-  async () => {
-    return UserModel.findOne({
-      email:
-        "alice@example.com"
-    });
-  }
-);
-```
+An application-added `$match`-like condition or query filter is not, by itself, a substitute for the runtime's tenant and namespace enforcement. In particular:
 
-## Performance guidance
+- A pre-hook must not be able to replace or weaken a protected tenant constraint.
+- A caller-supplied `$or`, `$expr`, or other valid MongoDB predicate must not bypass required tenant discrimination in a shared collection.
+- The final effective filter and the selected database/collection must be evaluated under the configured access rules.
 
-Read performance begins with MongoDB query discipline.
+For a shared-collection design, adding required tenant predicates with an `$and` composition is safer than naively spreading an untrusted filter over a protected field. The actual policy must be enforced by the intended trusted layer, not delegated to arbitrary application middleware.
 
-Prefer meaningful filters over broad collection reads.
+## Tenant-aware reads and isolation
 
-Index fields that participate frequently in lookups, sorting, and lifecycle filtering.
-
-Use projection when callers only need part of the document.
-
-Keep middleware measurable so implicit query shaping does not make query cost difficult to understand.
-
-Monitor query behavior as tenant infrastructure, soft-delete rules, and runtime policies become more sophisticated.
-
-The runtime can make execution consistent.
-
-It does not make an inefficient MongoDB query efficient by itself.
-
-## Mental model
+For a configured tenant-aware model, the active tenant identity may participate in resolving its database or collection infrastructure:
 
 ```text
-Context carries execution.
-
-Model binds execution
-to the read operation.
-
-ModelContext carries
-persistence state.
-
-Middleware can shape
-query behavior.
-
-Infrastructure resolves
-database resources.
-
-MongoDB executes
-the query.
+Trusted execution boundary
+          ↓
+AmbitenContext / effective ModelContext
+          ↓
+Applicable read authorization and isolation policy
+          ↓
+Provider / MultiTenantManager
+          ↓
+Permitted client, database and model collection
+          ↓
+MongoDB read
 ```
 
-## Best practices
+Tenant-aware routing and tenant authorization are distinct responsibilities. The presence of a `tenantId` in context does not prove that the caller is entitled to read that tenant's data.
 
-Keep read filters selective and intentional.
+### Separate databases versus shared collections
 
-Use schema middleware for persistence-oriented query behavior that should remain consistent across model operations.
+In a **database-per-tenant** architecture, the permitted resolved database provides an important part of the data boundary. In a **shared-collection** architecture, trusted tenant predicates or another enforced partitioning mechanism must also restrict the documents returned.
 
-Keep authentication and authorization outside read middleware unless an application deliberately models part of its access policy at the persistence boundary.
+Do not assume Ambiten automatically injects document-level tenant predicates merely because `tenantId` is available in context. Confirm the configured storage topology and actual query-enforcement path.
 
-Use `withDeleted` and `onlyDeleted` only when the workflow intentionally needs deleted-state visibility.
+### Strict-isolation expectations
 
-Prefer context-driven execution when tenant, request, or transaction state has already been established.
+Where strict isolation is configured and supported for the read path, an unauthorized tenant or namespace target should be rejected rather than silently redirected. The final effective query must not permit reads beyond the authorized boundary.
 
-Use explicit `ModelContext` values for controlled operations that intentionally need different persistence-facing state.
+These are **requirements to verify against the current implementation**, not a blanket guarantee for every release or every custom provider. Include ordinary reads, reads after middleware mutation, and shared-collection filter composition in regression testing.
 
-Treat tenant-aware execution and tenant isolation as related but distinct concerns.
+## Soft-delete visibility
 
-Measure query performance independently from runtime correctness.
+When a model has **configured** soft-delete behavior, normal reads can exclude deleted documents. A deleted-state field alone does not necessarily activate that policy.
+
+The Read documentation uses these supported intent flags:
+
+```ts
+// Normal model visibility under the configured lifecycle policy.
+await UserModel.find({});
+
+// Include records that the default deleted-state filter would hide.
+await UserModel.find({}, { withDeleted: true });
+
+// Restrict the query to deleted records.
+await UserModel.find({}, { onlyDeleted: true });
+```
+
+For example, a configured lifecycle hook may interpret these flags by applying an `isDeleted` condition. The actual field names and predicates depend on the configured soft-delete policy.
+
+| Mode | Intended visibility under configured soft-delete behavior |
+| --- | --- |
+| Default | Normally active documents; deleted documents excluded where configured |
+| `withDeleted: true` | Do not apply the default deleted-state exclusion; keep other query criteria |
+| `onlyDeleted: true` | Target records in the configured deleted state |
+
+These modes do **not** remove authorization requirements, tenant restrictions, or a caller's other filters. If both flags are supplied, verify the precise precedence implemented by the lifecycle policy rather than assuming universal behavior.
+
+See [Soft Delete](/features/soft-delete) and [Delete](/crud/delete) for lifecycle configuration and restore operations.
+
+## Transaction-aware reads
+
+A read may participate in an active MongoDB transaction when its resolved provider and client are compatible with the active session:
+
+```ts
+await AmbitenContext.withTransaction(async () => {
+  const user = await UserModel.findOne({
+    email: "alice@example.com"
+  });
+
+  // Other participating model operations can use the same session.
+  return user;
+});
+```
+
+The transaction boundary owns session management, commit, and abort behavior. `findOne()` does not independently create or complete the enclosing transaction. A transaction session cannot be assumed compatible with an unrelated MongoDB client or an independently selected tenant connection.
+
+Use transactional reads when the application requires the consistency properties of the surrounding MongoDB transaction, not as a default performance strategy for all queries.
+
+## Reading related documents explicitly
+
+The newer Ambiten relationship architecture distinguishes:
+
+| Reference concept | Responsibility |
+| --- | --- |
+| `ObjectId` | Stores a document identifier interpreted within a relevant namespace |
+| `TenantReference<T>` | Expresses a tenant-qualified reference |
+| `Relationship<T>` | Declares relationship metadata and its intended scope |
+
+Ordinary `find()` and `findOne()` calls should **not** be described as automatically populating relationship fields. Related records are resolved through explicit, supported `populateOne()` or `populateMany()` operations where configured.
+
+An explicit population request is not automatically authorized because its source document contains a `TenantReference<T>` or its schema declares a cross-tenant relationship. Any allowed cross-tenant resolution must pass the relevant authorization and isolation rules and preserve the calling context after the scoped operation completes or fails.
+
+Do not equate this operation with a raw `$lookup` aggregation stage. MongoDB's join capability does not override the strict namespace rules described in [Aggregate](/crud/aggregate).
+
+See [AmbitenModel](/models/ambiten-model#explicit-relationship-resolution) and [Defining Models](/models/defining-models#defining-relationships). The exact population method signatures belong in the API reference.
+
+## Result processing and response shaping
+
+Configured post-hooks and instrumentation may observe a query's outcome. A read result can reflect the document type, query method, selected fields, and supported post-processing behavior.
+
+For example, `find()` conceptually returns a collection of matching results, while `findOne()` returns a single-result form with a no-match case. The exact types and whether documents are transformed depend on the installed model implementation.
+
+**Do not promise a universal “normalized document” output.** Any normalization must come from an actual configured or documented behavior, not from the fact that a read passes through `AmbitenModel`.
+
+### Caching and related execution paths
+
+Read caching, when explicitly supported and configured for a particular operation, is a separate result-reuse concern. Do not imply that ordinary `find()` calls are cached automatically.
+
+For tenant-aware caches, cache keys and stored result scopes must be partitioned appropriately; one tenant must not receive another tenant's read result because of a shared cache key. A cache hit must not be treated as a way around the applicable authorization policy.
+
+## Query design and performance
+
+MongoDB still determines the cost of query execution. In application code:
+
+- Prefer selective filters and indexes for common lookup, sort, and lifecycle predicates.
+- Limit large result sets through supported pagination or batching patterns.
+- Use projections when the caller only needs part of the document; verify the exact model option signature first.
+- Monitor broad collection scans and the cost of middleware-added predicates.
+- Prefer [Aggregate](/crud/aggregate) for genuinely analytical or transformation-heavy workloads rather than forcing them into ordinary reads.
+
+Runtime-aware execution provides consistent context handling; it does not automatically make an unindexed query inexpensive.
+
+## Common read patterns
+
+A normal filtered read:
+
+```ts
+const activeUsers = await UserModel.find({ active: true });
+```
+
+A single-record lookup:
+
+```ts
+const user = await UserModel.findOne({
+  email: "alice@example.com"
+});
+```
+
+A read within a trusted background-job boundary:
+
+```ts
+await AmbitenContext.run(
+  { tenantId: "tenant-a", requestId: "job-read-42" },
+  async () => UserModel.find({ status: "queued" })
+);
+```
+
+A deleted-only read under configured soft-delete behavior:
+
+```ts
+const deletedUsers = await UserModel.find(
+  {},
+  { onlyDeleted: true }
+);
+```
+
+## Recommended regression checks
+
+Before describing strict isolation as guaranteed in a published release, test the following cases against the actual `@ambiten/core` build:
+
+1. Normal `find()` and `findOne()` within a permitted tenant scope.
+2. Rejection of an unauthorized explicit tenant or database override.
+3. Shared-collection filters containing `$or` or equivalent expressions that attempt to escape a required tenant predicate.
+4. Pre-middleware attempting to alter or remove a protected filter after an earlier check.
+5. Correct `withDeleted` and `onlyDeleted` visibility without weakening tenant permissions.
+6. Transactional reads using a compatible session; mismatched-client behavior.
+7. Concurrent reads for different tenants using the same model definition without context leakage.
+8. Explicit relationship population with an authorized target and a rejected unauthorized target.
+9. Calling-context preservation after successful or failed cross-tenant relationship resolution.
+10. Tenant-specific cache behavior, if a supported read caching path is enabled.
+
+These scenarios are **verification guidance**, not claims that the existing release has passed every case.
 
 ## Summary
 
-Read operations in Ambiten are runtime-aware model queries.
+`AmbitenModel` provides a schema-bound, context-aware surface for reading MongoDB documents. It coordinates ordinary queries with effective `ModelContext`, configured middleware and lifecycle rules, provider resolution, transaction participation, and instrumentation.
 
-They can participate in:
+The essential boundaries remain separate:
 
 ```text
-AmbitenContext
-      ↓
-Effective ModelContext
-      ↓
-Schema / Middleware
-      ↓
-Lifecycle Controls
-      ↓
-Tenant-Aware Infrastructure
-      ↓
-Transaction Session
-      ↓
-MongoDB
+Context establishes execution state.
+Model coordinates the read operation.
+Runtime policy constrains the permitted scope.
+Provider resolves persistence resources.
+MongoDB executes the query.
+Explicit population resolves related documents where authorized.
 ```
 
-The read operation itself does not establish every surrounding guarantee.
-
-Instead, it participates in the execution context, model behavior, middleware, lifecycle policy, provider infrastructure, tenant configuration, and transaction state established around it.
-
-This keeps ordinary reads simple while allowing them to remain consistent with the larger Ambiten runtime model.
+> **Read queries remain simple. Their execution scope remains explicit and enforceable.**
 
 ## Related pages
 
-- [Create](/crud/create)
-- [Aggregate](/crud/aggregate)
-- [Middleware](/core/middleware)
-- [Context](/core/context)
+- [AmbitenModel](/models/ambiten-model)
+- [Defining Models](/models/defining-models)
+- [Context Binding](/models/context-binding)
+- [Provider Contract](/models/provider-contract)
 - [Schema](/models/schema)
+- [Aggregate](/crud/aggregate)
+- [Delete](/crud/delete)
+- [Soft Delete](/features/soft-delete)
+- [Transactions](/core/transactions)
+- [Middleware](/core/middleware)
+- [Execution Guarantees](/architecture/execution-guarantees)

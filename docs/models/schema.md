@@ -1,6 +1,6 @@
 ---
 title: Schema
-description: Define document structure, validation, runtime defaults, middleware, and lifecycle configuration with AmbitenSchema.
+description: Define document validation, runtime defaults, middleware, lifecycle rules, and secure tenant-aware relationship declarations with AmbitenSchema.
 ---
 
 # Schema
@@ -14,7 +14,7 @@ A schema can define:
 - Custom validation.
 - Middleware.
 - Index declarations.
-- Relationships and virtual fields.
+- Explicit same-tenant and cross-tenant relationship declarations, and virtual fields.
 - Lifecycle configuration.
 
 The model coordinates operations using that schema, the active execution context, and the appropriate database resources.
@@ -27,29 +27,28 @@ Each schema field uses an options object:
 
 ```ts
 import { AmbitenSchema } from "@ambiten/core";
-
 const userSchema = new AmbitenSchema({
-  name: {
-    type: "string",
-    required: true,
-  },
-  email: {
-    type: "string",
-    required: true,
-  },
-  createdAt: {
-    type: "date",
-    default: {
-      $runtime: "now",
-    },
-  },
-  deletedAt: {
-    type: "date",
-  },
-  isDeleted: {
-    type: "boolean",
-    default: false,
-  },
+   name: {
+      type: "string",
+      required: true,
+   },
+   email: {
+      type: "string",
+      required: true,
+   },
+   createdAt: {
+      type: "date",
+      default: {
+         $runtime: "now",
+      },
+   },
+   deletedAt: {
+      type: "date",
+   },
+   isDeleted: {
+      type: "boolean",
+      default: false,
+   },
 });
 ```
 
@@ -61,16 +60,15 @@ The same definition can be constructed through the `Schema` factory:
 
 ```ts
 import { Schema } from "@ambiten/core";
-
 const userSchema = Schema.create({
-  name: {
-    type: "string",
-    required: true,
-  },
-  email: {
-    type: "string",
-    required: true,
-  },
+   name: {
+      type: "string",
+      required: true,
+   },
+   email: {
+      type: "string",
+      required: true,
+   },
 });
 ```
 
@@ -80,6 +78,7 @@ The instance-level `schema.create(data)` helper on `Schema` performs in-memory v
 
 ## Structural and Behavioral Responsibilities
 
+
 | Concern | Schema responsibility |
 | --- | --- |
 | Structure | Declare document fields and their types. |
@@ -87,7 +86,9 @@ The instance-level `schema.create(data)` helper on `Schema` performs in-memory v
 | Validation | Check required fields, field types, and custom rules. |
 | Middleware | Register behavior around supported model operations. |
 | Indexes | Store index declarations that can be applied to a collection. |
+| Relationships | Declare reference metadata and scope; model population enforces access when resolving references. |
 | Lifecycle | Store configuration consumed by lifecycle services. |
+
 
 A schema definition can be shared across requests and tenants. Execution-specific values should remain in the active context and operation payload.
 
@@ -97,11 +98,12 @@ The principal field options are:
 
 ```ts
 {
-  type: "string",
-  required: true,
-  default: "untitled"
+   type: "string",
+   required: true,
+   default: "untitled"
 }
 ```
+
 
 | Option | Behavior |
 | --- | --- |
@@ -109,7 +111,9 @@ The principal field options are:
 | `required` | Rejects an `undefined` value after defaults have been applied. |
 | `default` | Supplies a value when the document field is `undefined`. |
 
+
 The supported type names are:
+
 
 | Type name | Corresponding constructor | Accepted value |
 | --- | --- | --- |
@@ -120,26 +124,27 @@ The supported type names are:
 | `"array"` | `Array` | An array. |
 | `"object"` | `Object` | A plain object, including an object with a null prototype. |
 
+
 Programmatic definitions can use constructors:
 
 ```ts
 const userSchema = new AmbitenSchema({
-  name: {
-    type: String,
-    required: true,
-  },
-  createdAt: {
-    type: Date,
-    default: {
-      $runtime: "now",
-    },
-  },
+   name: {
+      type: String,
+      required: true,
+   },
+   createdAt: {
+      type: Date,
+      default: {
+         $runtime: "now",
+      },
+   },
 });
 ```
 
 JSON definitions use the string type names because JSON cannot represent constructors.
 
-Additional constructors can be used programmatically; their values are checked using `instanceof`.
+Additional constructors can be used programmatically; their values are checked using `instanceof`. This includes MongoDB's `ObjectId` when used as a constructor. The Ambiten `SchemaType.Types.TenantRef` value is **a descriptor, not an `instanceof` constructor**; it requires explicit integration with the schema validator before it can be used as a field `type`.
 
 Field type validation does not automatically convert input. For example:
 
@@ -159,37 +164,35 @@ Use a document type with the corresponding schema and model:
 ```ts
 import { AmbitenSchema } from "@ambiten/core";
 import type { Document } from "@ambiten/core";
-
 interface User extends Document {
-  name: string;
-  email: string;
-  createdAt?: Date;
-  deletedAt?: Date;
-  isDeleted?: boolean;
+   name: string;
+   email: string;
+   createdAt?: Date;
+   deletedAt?: Date;
+   isDeleted?: boolean;
 }
-
 const userSchema = new AmbitenSchema<User>({
-  name: {
-    type: "string",
-    required: true,
-  },
-  email: {
-    type: "string",
-    required: true,
-  },
-  createdAt: {
-    type: "date",
-    default: {
-      $runtime: "now",
-    },
-  },
-  deletedAt: {
-    type: "date",
-  },
-  isDeleted: {
-    type: "boolean",
-    default: false,
-  },
+   name: {
+      type: "string",
+      required: true,
+   },
+   email: {
+      type: "string",
+      required: true,
+   },
+   createdAt: {
+      type: "date",
+      default: {
+         $runtime: "now",
+      },
+   },
+   deletedAt: {
+      type: "date",
+   },
+   isDeleted: {
+      type: "boolean",
+      default: false,
+   },
 });
 ```
 
@@ -203,26 +206,26 @@ Literal defaults must contain JSON-compatible data:
 
 ```ts
 const settingsSchema = Schema.create({
-  enabled: {
-    type: "boolean",
-    default: false,
-  },
-  attempts: {
-    type: "number",
-    default: 0,
-  },
-  label: {
-    type: "string",
-    default: "",
-  },
-  tags: {
-    type: "array",
-    default: [],
-  },
-  metadata: {
-    type: "object",
-    default: {},
-  },
+   enabled: {
+      type: "boolean",
+      default: false,
+   },
+   attempts: {
+      type: "number",
+      default: 0,
+   },
+   label: {
+      type: "string",
+      default: "",
+   },
+   tags: {
+      type: "array",
+      default: [],
+   },
+   metadata: {
+      type: "object",
+      default: {},
+   },
 });
 ```
 
@@ -240,55 +243,53 @@ This restriction also applies to programmatic definitions and imported schema mo
 
 Runtime descriptors defer value generation until a missing field is populated during validation.
 
+
 | Descriptor | Result |
 | --- | --- |
 | `{ "$runtime": "now" }` | A new `Date`. |
 | `{ "$runtime": "uuid" }` | A generated UUID string. |
 | `{ "$runtime": "context", "key": "tenantId" }` | The active context's tenant ID. |
 
+
 For example:
 
 ```ts
 import { AmbitenContext, Schema } from "@ambiten/core";
 import type { Document } from "@ambiten/core";
-
 const runtimeSchema = Schema.create<Document>({
-  publicId: {
-    type: "string",
-    default: {
-      $runtime: "uuid",
-    },
-  },
-  tenantId: {
-    type: "string",
-    required: true,
-    default: {
-      $runtime: "context",
-      key: "tenantId",
-    },
-  },
-  createdAt: {
-    type: "date",
-    required: true,
-    default: {
-      $runtime: "now",
-    },
-  },
+   publicId: {
+      type: "string",
+      default: {
+         $runtime: "uuid",
+      },
+   },
+   tenantId: {
+      type: "string",
+      required: true,
+      default: {
+         $runtime: "context",
+         key: "tenantId",
+      },
+   },
+   createdAt: {
+      type: "date",
+      required: true,
+      default: {
+         $runtime: "now",
+      },
+   },
 });
-
 async function prepareDocument() {
-  const document: Document = {};
-
-  await AmbitenContext.run(
-    {
-      tenantId: "tenant5",
-    },
-    async () => {
-      await runtimeSchema.validateAsync(document);
-    }
-  );
-
-  return document;
+   const document: Document = {};
+   await AmbitenContext.run(
+      {
+         tenantId: "tenant5",
+      },
+      async () => {
+         await runtimeSchema.validateAsync(document);
+      }
+   );
+   return document;
 }
 ```
 
@@ -309,7 +310,7 @@ Runtime context defaults read the active `AmbitenContext`. They do not independe
 
 Keep explicit model-operation overrides and the active context consistent when using context-derived document fields.
 
-A default does not overwrite a supplied value. For example, a supplied `tenantId` will not automatically be replaced with the context's tenant ID. Apply the application's ownership checks when accepting tenant fields from clients.
+A default does not overwrite a supplied value. For example, a supplied `tenantId` will not automatically be replaced with the context's tenant ID. Use trusted application authorization and the model's tenant-isolation policy when accepting tenant fields from clients. Runtime defaults are a convenience, not an access-control mechanism.
 
 Unknown runtime operations, unsupported context keys, and malformed descriptors are rejected during schema registration.
 
@@ -321,37 +322,37 @@ The `schema` property in `ambiten.config.json` can contain the document definiti
 
 ```json
 {
-  "configVersion": "1.0.0",
-  "projectName": "my-app",
-  "connection": {
-    "uri": "mongodb://localhost:27017/my-app"
-  },
-  "schema": {
-    "name": {
-      "type": "string",
-      "required": true
-    },
-    "email": {
-      "type": "string",
-      "required": true
-    },
-    "createdAt": {
-      "type": "date",
-      "default": {
-        "$runtime": "now"
+   "configVersion": "1.0.0",
+   "projectName": "my-app",
+   "connection": {
+      "uri": "mongodb://localhost:27017/my-app"
+   },
+   "schema": {
+      "name": {
+         "type": "string",
+         "required": true
+      },
+      "email": {
+         "type": "string",
+         "required": true
+      },
+      "createdAt": {
+         "type": "date",
+         "default": {
+            "$runtime": "now"
+         }
+      },
+      "deletedAt": {
+         "type": "date"
+      },
+      "isDeleted": {
+         "type": "boolean",
+         "default": false
       }
-    },
-    "deletedAt": {
-      "type": "date"
-    },
-    "isDeleted": {
-      "type": "boolean",
-      "default": false
-    }
-  },
-  "model": {
-    "collectionName": "users"
-  }
+   },
+   "model": {
+      "collectionName": "users"
+   }
 }
 ```
 
@@ -374,29 +375,28 @@ For example:
 ```ts
 // src/schemas/user.schema.ts
 import type { SchemaDefinition } from "@ambiten/core";
-
 export const userSchemaDefinition = {
-  name: {
-    type: "string",
-    required: true,
-  },
-  email: {
-    type: "string",
-    required: true,
-  },
-  createdAt: {
-    type: "date",
-    default: {
-      $runtime: "now",
-    },
-  },
-  deletedAt: {
-    type: "date",
-  },
-  isDeleted: {
-    type: "boolean",
-    default: false,
-  },
+   name: {
+      type: "string",
+      required: true,
+   },
+   email: {
+      type: "string",
+      required: true,
+   },
+   createdAt: {
+      type: "date",
+      default: {
+         $runtime: "now",
+      },
+   },
+   deletedAt: {
+      type: "date",
+   },
+   isDeleted: {
+      type: "boolean",
+      default: false,
+   },
 } satisfies SchemaDefinition;
 ```
 
@@ -404,22 +404,22 @@ Reference that export through the top-level `schema` property:
 
 ```json
 {
-  "configVersion": "1.0.0",
-  "projectName": "my-app",
-  "connection": {
-    "uri": "mongodb://localhost:27017/my-app"
-  },
-  "schema": {
-    "path": "./src/schemas/user.schema.ts",
-    "exportName": "userSchemaDefinition"
-  },
-  "model": {
-    "collectionName": "users"
-  },
-  "features": {
-    "schemas": "./src/schemas",
-    "models": "./src/models"
-  }
+   "configVersion": "1.0.0",
+   "projectName": "my-app",
+   "connection": {
+      "uri": "mongodb://localhost:27017/my-app"
+   },
+   "schema": {
+      "path": "./src/schemas/user.schema.ts",
+      "exportName": "userSchemaDefinition"
+   },
+   "model": {
+      "collectionName": "users"
+   },
+   "features": {
+      "schemas": "./src/schemas",
+      "models": "./src/models"
+   }
 }
 ```
 
@@ -456,8 +456,8 @@ For a production build that emits the module to `dist/schemas/user.schema.js`, u
 
 ```json
 {
-  "path": "./dist/schemas/user.schema.js",
-  "exportName": "userSchemaDefinition"
+   "path": "./dist/schemas/user.schema.js",
+   "exportName": "userSchemaDefinition"
 }
 ```
 
@@ -468,9 +468,13 @@ This object replaces the `schema` module reference. Deploy the compiled module a
 Schema validation checks a document in this order:
 
 1. Reject unknown fields when the schema definition is non-empty.
+
 2. Apply defaults to fields whose values are `undefined`.
+
 3. Check required fields.
+
 4. Check configured field types.
+
 5. Execute registered custom validators.
 
 `_id` is permitted by the unknown-field check because MongoDB may supply it.
@@ -481,14 +485,12 @@ Validate directly with:
 
 ```ts
 async function validateUser() {
-  const document: User = {
-    name: "John",
-    email: "john@example.com",
-  };
-
-  await userSchema.validateAsync(document);
-
-  return document;
+   const document: User = {
+      name: "John",
+      email: "john@example.com",
+   };
+   await userSchema.validateAsync(document);
+   return document;
 }
 ```
 
@@ -518,14 +520,13 @@ Register a validator on the schema instance:
 
 ```ts
 userSchema.validator("name", (value) => {
-  return typeof value === "string" && value.trim().length > 0;
+   return typeof value === "string" && value.trim().length > 0;
 });
-
 userSchema.validator("email", (value) => {
-  return (
-    typeof value === "string" &&
-    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
-  );
+   return (
+      typeof value === "string" &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+   );
 });
 ```
 
@@ -535,7 +536,7 @@ A validator receives the field value and, optionally, the document. Returning `f
 
 Keep validators free of side effects.
 
-In the current v1.3.0 implementation, `AmbitenModel.create()` performs synchronous schema validation before its asynchronous validation call. Consequently, an asynchronous schema validator can fail in the synchronous pass. Use synchronous schema validators for that create path; standalone `validateAsync()` supports asynchronous validators.
+In the **v1.3.0 create path**, `AmbitenModel.create()` performs synchronous schema validation before its asynchronous validation call. Consequently, an asynchronous schema validator can fail in the synchronous pass. Use synchronous schema validators unless your installed runtime version has changed that behavior; standalone `validateAsync()` supports asynchronous validators.
 
 ### Validation Across Model Operations
 
@@ -552,13 +553,12 @@ Use the same document type for the schema and its model:
 ```ts
 import { AmbitenModel } from "@ambiten/core";
 import type { DbProvider } from "@ambiten/core";
-
 function createUserModel(provider: DbProvider) {
-  return new AmbitenModel<User>({
-    collectionName: "users",
-    schema: userSchema,
-    provider,
-  });
+   return new AmbitenModel<User>({
+      collectionName: "users",
+      schema: userSchema,
+      provider,
+   });
 }
 ```
 
@@ -566,9 +566,218 @@ The provider supplies database access. The schema supplies the document contract
 
 The type parameter helps keep application code consistent, while the runtime schema performs the configured validation.
 
+## Relationship Types and SchemaType
+
+Ambiten supports two reference representations. They solve different problems and must not be confused with authorization:
+
+| Reference | Shape | Typical use |
+| --- | --- | --- |
+| `SchemaType.Types.ObjectId` | MongoDB `ObjectId` constructor | A referenced document in the current authorized tenant namespace. |
+| `TenantReference<Id>` | `{ tenantId, documentId }` | A reference that explicitly identifies the owning tenant as well as the document. |
+
+`TenantReference` is **not** a union of `ObjectId` and tenant ID. Both values are required to address a tenant-qualified document:
+
+```ts
+import { ObjectId } from "mongodb";
+import { SchemaType } from "@ambiten/core";
+import type { TenantReference } from "@ambiten/core";
+
+const customerId = new ObjectId();
+
+const supplierQuote: TenantReference<ObjectId> =
+  SchemaType.createTenantRef("tenant2", new ObjectId());
+
+if (!SchemaType.isTenantRef(supplierQuote)) {
+  throw new Error("Invalid tenant reference");
+}
+```
+
+`SchemaType.createTenantRef()` validates the reference shape. **It does not authorize cross-tenant access.** The active tenant identity must come from a trusted application execution context, not from a reference supplied by a client.
+
+### TenantRef Field Validation Status
+
+The relationship refactor introduces `SchemaType.Types.TenantRef` as a runtime descriptor. **The initial patch and the passing relationship/aggregation smoke test do not establish that the descriptor has been registered with the actual `AmbitenSchema` field validator.** Until your installed build recognizes the descriptor, do not document `type: SchemaType.Types.TenantRef` as a working field declaration.
+
+For current programmatic schemas, a safe transitional approach is to use the supported `"object"` field type and explicitly validate the reference shape:
+
+```ts
+import { AmbitenSchema, SchemaType } from "@ambiten/core";
+import type { Document, TenantReference } from "@ambiten/core";
+import type { ObjectId } from "mongodb";
+
+interface PurchaseOrder extends Document {
+  tenantId: string;
+  amount: number;
+  customerId: ObjectId;
+  supplierQuote: TenantReference<ObjectId>;
+  supplierQuotes: TenantReference<ObjectId>[];
+}
+
+const orderSchema = new AmbitenSchema<PurchaseOrder>({
+  tenantId: { type: "string", required: true },
+  amount: { type: "number", required: true },
+  customerId: { type: SchemaType.Types.ObjectId, required: true },
+  supplierQuote: { type: "object", required: true },
+  supplierQuotes: { type: "array", required: true },
+});
+
+orderSchema.validator("supplierQuote", (value) =>
+  SchemaType.isTenantRef(value)
+);
+orderSchema.validator("supplierQuotes", (value) =>
+  Array.isArray(value) && value.every(SchemaType.isTenantRef)
+);
+```
+
+The object validator checks the **reference's shape only**. It does not verify that a referenced document exists or that the caller can access it. Integrate the `TenantRef` descriptor into your schema validator and its type declarations before replacing this transitional example.
+
+## Declaring Relationships
+
+`AmbitenSchema<T>` stores relationship metadata. The `localField` is checked against the document type `T`, and `ref` must match the target model's `modelKey` (or its collection name when no model key is supplied).
+
+```ts
+export interface Relationship<T = Record<string, unknown>> {
+  readonly ref: string;
+  readonly localField: keyof T;
+  readonly scope?: "same-tenant" | "cross-tenant";
+}
+```
+
+A relationship's `scope` defaults to `"same-tenant"`. You can continue to use the legacy two-argument `addRelationship()` overload or the explicit object form:
+
+```ts
+// Same-tenant ObjectId relationship (legacy signature).
+orderSchema.addRelationship("Customer", "customerId");
+
+// Tenant-qualified reference to a supplier's quote.
+orderSchema.addRelationship({
+  ref: "SupplierQuote",
+  localField: "supplierQuote",
+  scope: "cross-tenant",
+});
+
+orderSchema.addRelationship({
+  ref: "SupplierQuote",
+  localField: "supplierQuotes",
+  scope: "cross-tenant",
+});
+```
+
+`getRelationships()` returns the declared relationship metadata. It does not fetch related documents, establish connections, or grant access.
+
+### Explicit Population, Not Implicit Mutation
+
+The redesigned relationship implementation uses the model's `populateOne()` and `populateMany()` methods. **Registering a relationship does not itself:**
+
+- Update a related collection when creating or updating a document.
+- Cascade-delete a related document when deleting the source.
+- Inject MongoDB `$lookup` stages into `aggregate()`.
+- Load or authorize any referenced record automatically.
+
+Use explicit application operations for cascading changes, and explicit population for reads. The former implicit relationship hooks have been removed in the refactor; applications that relied on them must migrate intentionally.
+
+For a same-tenant read, give the related model an appropriate `modelKey` and call:
+
+```ts
+const populated = await OrderModel.populateOne(
+  order, "customerId", CustomerModel
+);
+```
+
+`populateOne()` returns a copy with the referenced field populated. `populateMany()` takes an array-valued reference field, authorizes the references, retrieves matching documents, and returns results in reference order; missing related documents are omitted. Neither method writes the populated values back to MongoDB.
+
+### Cross-Tenant Relationship Authorization
+
+Cross-tenant population is a **read-only, explicitly authorized** model operation, not a means of switching to another tenant's database arbitrarily. It requires all of the following:
+
+1. A declared relationship with `scope: "cross-tenant"`.
+2. An active, trusted source-tenant context.
+3. A strict tenant-isolation policy on **both** the source and related models.
+4. A trusted `relationshipAuthorizer` that returns literal `true` for the exact resource being read.
+
+The authorizer receives `operation`, `sourceTenantId`, `targetTenantId`, `documentId`, `ref`, and `localField`. The application should also consult the authenticated actor and revocable, resource-level sharing grants. A tenant reference is never an access token.
+
+```ts
+// Populate this fixture with the quote IDs the retailer may read.
+const grants = new Set<string>(); // Test fixture, not production ACL storage.
+
+const OrderModel = new AmbitenModel<PurchaseOrder>({
+  modelKey: "PurchaseOrder",
+  collectionName: "orders_1",
+  schema: orderSchema,
+  provider,
+  tenantIsolation: {
+    mode: "collection",
+    database: "ambiten",
+    collections: { tenant1: "orders_1" },
+  },
+  relationshipAuthorizer: async (request) =>
+    request.operation === "read" &&
+    request.sourceTenantId === "tenant1" &&
+    request.targetTenantId === "tenant2" &&
+    request.ref === "SupplierQuote" &&
+    grants.has(String(request.documentId)),
+});
+```
+
+Here, `provider` is the configured database provider and `SupplierQuoteModel` must independently enforce its authorized tenant-to-collection mapping (for example, tenant2 to `supplier_quotes_2`). `grants` is deliberately an in-memory testing fixture; real authorization must use authenticated identity, durable grants, revocation, and auditing.
+
+Inside an application execution context established for an **authenticated and authorized** tenant1 caller, use the source model to resolve its declared reference:
+
+```ts
+await AmbitenContext.run(
+  { tenantId: "tenant1", dbName: "ambiten", requestId: "quote-read" },
+  async () => {
+    const populated = await OrderModel.populateOne(
+      order, "supplierQuote", SupplierQuoteModel
+    );
+    console.log(populated?.supplierQuote);
+  }
+);
+```
+
+In this excerpt, `order` is a previously loaded purchase order, `SupplierQuoteModel` is configured with `modelKey: "SupplierQuote"` and a strict policy permitting tenant2's `supplier_quotes_2`, and the grant set contains the quote's ID. The caller's verified identity and actual grant lookup belong in trusted application code.
+
+Ambiten authorizes the requested reference, resolves the target model under tenant2's permitted namespace, and restores the calling context. Rejected relationships raise `RelationshipAccessError` with code `AMBITEN_RELATIONSHIP_ACCESS`; namespace violations can raise `AMBITEN_TENANT_ISOLATION`.
+
+**Note:** The current population API returns a resolved document, not a transactional cross-tenant join. It does not silently propagate an active MongoDB transaction across independent tenant databases. A sharing grant does not authorize writes or cascades.
+
+### Relationships and Aggregation
+
+Tenant-local aggregation can continue to use standard MongoDB stages such as `$match` and `$group`:
+
+```ts
+const summary = await OrderModel.aggregate([
+  { $match: { tenantId: "tenant1" } },
+  {
+    $group: {
+      _id: "$tenantId",
+      count: { $sum: 1 },
+      total: { $sum: "$amount" },
+    },
+  },
+]);
+```
+
+Under strict isolation, cross-collection stages such as `$lookup`, `$graphLookup`, `$unionWith`, `$out`, and `$merge` are rejected by the reviewed runtime patch. Do not bypass this policy by manually overriding the active tenant. For an authorized cross-tenant report, populate permitted references and aggregate their results in application code:
+
+```ts
+const populated = await OrderModel.populateMany(
+  order, "supplierQuotes", SupplierQuoteModel
+);
+
+const approvedQuotes = (populated?.supplierQuotes ?? []) as Array<{
+  amount: number;
+}>;
+
+const total = approvedQuotes.reduce((sum, quote) => sum + quote.amount, 0);
+```
+
+The verified integration smoke test exercised same-tenant population, allowed and revoked cross-tenant grants, ordered `populateMany()`, tenant-local `$match`/`$group`, explicit application-level totals, and rejection of a direct cross-tenant `$lookup`.
+
 ## Schema Does Not Own Execution Context
 
-A schema does not identify requests, discover tenants, or choose MongoDB clients.
+A schema does not identify requests, discover tenants, choose MongoDB clients, or authorize cross-tenant access. Relationship declarations describe fields and intended scope; the model and trusted application policy enforce access when a reference is populated.
 
 Adapters or explicit `AmbitenContext.run()` calls establish application execution context. Model operations resolve their effective context using supported per-call values, active runtime values, and model defaults.
 
@@ -600,18 +809,17 @@ Register schema hooks using `pre()` and `post()`:
 
 ```ts
 userSchema.pre("create", (ctx) => {
-  console.log("Creating user", {
-    tenantId: ctx.tenantId,
-    collectionName: ctx.collectionName,
-  });
+   console.log("Creating user", {
+      tenantId: ctx.tenantId,
+      collectionName: ctx.collectionName,
+   });
 });
-
 userSchema.post("create", (ctx) => {
-  console.log("User created", {
-    tenantId: ctx.tenantId,
-    collectionName: ctx.collectionName,
-    id: ctx.doc?._id,
-  });
+   console.log("User created", {
+      tenantId: ctx.tenantId,
+      collectionName: ctx.collectionName,
+      id: ctx.doc?._id,
+   });
 });
 ```
 
@@ -624,11 +832,17 @@ Register hooks during setup before operations begin. Repeatedly registering hook
 For the current model create path:
 
 1. Resolve the collection and operation resources.
+
 2. Run model-level before middleware.
+
 3. Apply schema defaults and validation.
+
 4. Run schema `pre("create")` hooks.
+
 5. Insert the document.
+
 6. Run schema `post("create")` hooks.
+
 7. Continue model-level after processing.
 
 Schema pre-create hooks run before insertion, but after validation.
@@ -639,9 +853,9 @@ When normalization must happen before validation, model-level before middleware 
 
 ```ts
 UserModel.before("create", (ctx) => {
-  if (ctx.doc && typeof ctx.doc.email === "string") {
-    ctx.doc.email = ctx.doc.email.trim().toLowerCase();
-  }
+   if (ctx.doc && typeof ctx.doc.email === "string") {
+      ctx.doc.email = ctx.doc.email.trim().toLowerCase();
+   }
 });
 ```
 
@@ -655,11 +869,11 @@ Hooks can use the operation state supplied by the model:
 
 ```ts
 userSchema.post("create", (ctx) => {
-  console.log("Created user", {
-    tenantId: ctx.tenantId,
-    collectionName: ctx.collectionName,
-    requestId: AmbitenContext.get().requestId,
-  });
+   console.log("Created user", {
+      tenantId: ctx.tenantId,
+      collectionName: ctx.collectionName,
+      requestId: AmbitenContext.get().requestId,
+   });
 });
 ```
 
@@ -680,19 +894,19 @@ External effects such as sending messages or calling services are not rolled bac
 ## Runtime Participation
 
 <SignalFlow
-  aria-label="Schema participation in document creation"
-  :items='[
-    "Model and Context",
-    "Collection Resolution",
-    "Defaults and Validation",
-    "Schema Pre Hooks",
-    "Insert and Post Hooks"
-  ]'
+   aria-label="Schema participation in document creation"
+   :items='[
+      "Model and Context",
+      "Collection Resolution",
+      "Defaults and Validation",
+      "Schema Pre Hooks",
+      "Insert and Post Hooks"
+   ]'
 />
 
 This represents the create path, not a universal sequence for every model operation.
 
-The schema participates in validation and registered behavior. The model coordinates resource resolution and persistence.
+The schema participates in validation and registered behavior. The model coordinates resource resolution, persistence, and explicitly requested relationship population.
 
 Schema validation does not guarantee that no database connection or collection resolution has occurred before a document is rejected.
 
@@ -706,12 +920,12 @@ Declare indexes explicitly:
 
 ```ts
 userSchema.index(
-  {
-    email: 1,
-  },
-  {
-    unique: true,
-  }
+   {
+      email: 1,
+   },
+   {
+      unique: true,
+   }
 );
 ```
 
@@ -735,15 +949,15 @@ The model supplies the collection boundary:
 
 ```ts
 const UserModel = new AmbitenModel<User>({
-  collectionName: "users",
-  schema: userSchema,
-  provider,
+   collectionName: "users",
+   schema: userSchema,
+   provider,
 });
 ```
 
 Here, `provider` is the application's configured `DbProvider`.
 
-A supported operation-level collection override is resolved by the model, not by changing the schema definition.
+A supported operation-level collection override is resolved by the model, not by changing the schema definition. With strict tenant isolation enabled, the model must reject database or collection overrides that conflict with the tenant's authorized namespace.
 
 ## Provider Independence
 
@@ -755,9 +969,9 @@ Constructing or directly validating a schema does not require a MongoDB connecti
 
 ## Tenant Independence
 
-The same schema definition can serve multiple tenants.
+The same schema definition can serve multiple tenants. Relationships declared on a shared schema must not capture or mutate a request's current tenant identity.
 
-Tenant-specific database selection belongs to the model runtime and infrastructure configuration.
+Tenant-specific database and collection selection belongs to the model runtime and infrastructure configuration. The opt-in strict tenant-isolation policy enforces authorized namespaces rather than relying on context identity alone.
 
 If a document must store its tenant ID, declare that field explicitly and supply a value or context default. Database routing does not automatically add tenant fields to documents.
 
@@ -777,19 +991,19 @@ Use:
 
 ```ts
 {
-  createdAt: {
-    type: "date",
-    default: {
-      $runtime: "now",
-    },
-  },
-  deletedAt: {
-    type: "date",
-  },
-  isDeleted: {
-    type: "boolean",
-    default: false,
-  },
+   createdAt: {
+      type: "date",
+      default: {
+         $runtime: "now",
+      },
+   },
+   deletedAt: {
+      type: "date",
+   },
+   isDeleted: {
+      type: "boolean",
+      default: false,
+   },
 }
 ```
 
@@ -825,11 +1039,10 @@ Schemas can store garbage-collection configuration:
 
 ```ts
 const thirtyDaysInMilliseconds = 30 * 24 * 60 * 60 * 1000;
-
 userSchema.setGCConfig({
-  ttlField: "createdAt",
-  expiresIn: String(thirtyDaysInMilliseconds),
-  softDelete: true,
+   ttlField: "createdAt",
+   expiresIn: String(thirtyDaysInMilliseconds),
+   softDelete: true,
 });
 ```
 
@@ -877,7 +1090,7 @@ Configure definitions, hooks, validators, and lifecycle settings during setup ra
 
 ## Framework Independence
 
-Schema definitions and hooks should not require Express, Fastify, NestJS, GraphQL, or Lambda request objects.
+Schema definitions and hooks should not require Express, Fastify, NestJS, GraphQL, or Lambda request objects. Relationship authorization is configured at a trusted application boundary rather than embedded in schema field data.
 
 Adapters and other execution boundaries establish context. The model supplies operation information to the schema.
 
@@ -891,6 +1104,7 @@ Keep schema behavior focused on:
 - Defaults and validation.
 - Persistence-related hooks.
 - Explicit index declarations.
+- Relationship metadata and explicit resolution contracts.
 - Lifecycle configuration.
 
 Keep routing, authentication, tenant discovery, connection creation, and application workflow orchestration in their appropriate layers.
@@ -913,17 +1127,17 @@ In particular:
 ## Relationship with AmbitenModel
 
 <SignalFlow
-  aria-label="Schema and model relationship"
-  :items='[
-    "Schema Definition",
-    "AmbitenSchema",
-    "AmbitenModel"
-  ]'
+   aria-label="Schema and model relationship"
+   :items='[
+      "Schema Definition",
+      "AmbitenSchema",
+      "AmbitenModel"
+   ]'
 />
 
-`AmbitenSchema` defines document rules and registered behavior.
+`AmbitenSchema` defines document rules, relationship metadata, and registered behavior.
 
-`AmbitenModel` coordinates operation context, database access, hooks, and persistence using that schema.
+`AmbitenModel` coordinates operation context, database access, hooks, persistence, and explicit related-document population using that schema.
 
 The schema does not replace the model's operation pipeline.
 
@@ -955,8 +1169,8 @@ A schema does not own:
 | --- | --- |
 | `AmbitenContext` | Active execution state. |
 | `ModelContext` | Supported model-operation values and overrides. |
-| `AmbitenSchema` | Document rules, defaults, and registered behavior. |
-| `AmbitenModel` | Operation coordination and persistence execution. |
+| `AmbitenSchema` | Document rules, defaults, relationship metadata, and registered behavior. |
+| `AmbitenModel` | Operation coordination, persistence, relationship population, and isolation enforcement. |
 | Database provider | Access to the required database resources. |
 | MongoDB | Document storage and database-enforced constraints. |
 
@@ -966,7 +1180,7 @@ A schema does not own:
 
 Schema definitions remain reusable while defaults and hooks participate in the current execution.
 
-Keep the definition, operation context, and infrastructure responsibilities explicit so schema behavior remains predictable across requests and tenants.
+Keep the definition, operation context, authorization policy, and infrastructure responsibilities explicit so schema behavior remains predictable across requests and tenants.
 
 ## Related Pages
 
